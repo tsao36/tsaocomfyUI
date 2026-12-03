@@ -1,0 +1,9 @@
+{
+  "name": "amd-comfyui-studio",
+  "version": "1.0.0",
+  "description": "Local WebApp for ComfyUI on AMD Radeon ROCm + Uncensored Ollama LLMs + Image & Video Generation",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js"
+  }
+}

@@ -1,0 +1,551 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Radeon ComfyUI Studio — Uncensored LLM, Image & Video</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-logo">R</div>
+        <div>
+          <div class="brand-title">Radeon Studio</div>
+          <div class="brand-sub">ComfyUI + ROCm + Ollama</div>
+        </div>
+      </div>
+
+      <nav class="nav">
+        <button class="nav-btn active" data-tab="dashboard">
+          <span class="nav-icon">⚡</span> Dashboard & Engine
+        </button>
+        <button class="nav-btn" data-tab="image">
+          <span class="nav-icon">🎨</span> Image Studio
+        </button>
+        <button class="nav-btn" data-tab="video">
+          <span class="nav-icon">🎬</span> Video Studio
+        </button>
+        <button class="nav-btn" data-tab="chat">
+          <span class="nav-icon">🧠</span> Uncensored LLM
+        </button>
+        <button class="nav-btn" data-tab="models">
+          <span class="nav-icon">📦</span> Model Hub
+        </button>
+        <button class="nav-btn" data-tab="gallery">
+          <span class="nav-icon">🖼️</span> Gallery
+        </button>
+        <button class="nav-btn" data-tab="comfy">
+          <span class="nav-icon">🕸️</span> ComfyUI Nodes
+        </button>
+      </nav>
+
+      <div class="sidebar-status">
+        <div class="status-row">
+          <span>GPU</span>
+          <span id="sb-gpu" class="badge badge-amd">RX 9060 XT</span>
+        </div>
+        <div class="status-row">
+          <span>ComfyUI</span>
+          <span id="sb-comfy" class="badge badge-off">Stopped</span>
+        </div>
+        <div class="status-row">
+          <span>Ollama</span>
+          <span id="sb-ollama" class="badge badge-off">Checking...</span>
+        </div>
+        <div class="disk-mini" id="sb-disk"></div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="main">
+      <header class="topbar">
+        <h1 id="page-title">Dashboard & Engine</h1>
+        <div class="topbar-actions">
+          <button id="btn-top-start" class="btn btn-primary">▶ Start ComfyUI</button>
+          <button id="btn-top-stop" class="btn btn-danger hidden">■ Stop ComfyUI</button>
+          <a id="btn-open-comfy" href="http://127.0.0.1:8188" target="_blank" class="btn btn-ghost">Open Native ComfyUI ↗</a>
+        </div>
+      </header>
+
+      <div id="toast-container" class="toast-container"></div>
+
+      <!-- TAB 1: DASHBOARD -->
+      <section id="tab-dashboard" class="tab-panel active">
+        <div class="grid-3">
+          <div class="card">
+            <div class="card-label">AMD Graphics Card</div>
+            <div class="card-value" id="dash-gpu-name">AMD Radeon RX 9060 XT</div>
+            <div class="card-meta" id="dash-gpu-meta">ROCm 7.2.1 Native Windows PyTorch</div>
+          </div>
+          <div class="card">
+            <div class="card-label">ComfyUI Engine</div>
+            <div class="card-value" id="dash-comfy-status">Stopped</div>
+            <div class="card-meta" id="dash-comfy-meta">Port 8188 · Waiting to launch</div>
+          </div>
+          <div class="card">
+            <div class="card-label">Ollama Uncensored LLMs</div>
+            <div class="card-value" id="dash-ollama-status">Checking...</div>
+            <div class="card-meta" id="dash-ollama-meta">Local LLM & Prompt Enhancer</div>
+          </div>
+        </div>
+
+        <div class="grid-2 mt-16">
+          <div class="card">
+            <h3>AMD ROCm Launch Settings</h3>
+            <p class="muted">Tuned for AMD Radeon RX 9060 XT (8 GB VRAM, RDNA 4).</p>
+            <div class="form-grid mt-12">
+              <label class="field">
+                <span>VRAM Mode</span>
+                <select id="cfg-vram">
+                  <option value="normalvram">Normal VRAM (Recommended 8GB)</option>
+                  <option value="lowvram">Low VRAM (Best for large Video / SDXL)</option>
+                  <option value="highvram">High VRAM</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Port</span>
+                <input id="cfg-port" type="number" value="8188" />
+              </label>
+              <label class="checkbox-field">
+                <input id="cfg-pt-attn" type="checkbox" checked />
+                <span>--use-pytorch-cross-attention (ROCm optimal)</span>
+              </label>
+              <label class="checkbox-field">
+                <input id="cfg-fp16-vae" type="checkbox" checked />
+                <span>--fp16-vae (Saves VRAM & speeds up decode)</span>
+              </label>
+              <label class="field span-2">
+                <span>Optional Extra Models Folder (e.g. D:\ComfyUI_Models if C: gets low)</span>
+                <input id="cfg-extra-models" type="text" placeholder="Leave blank for C:\AI Project\ComfyUI\comfyui\models or enter D:\ComfyUI_Models" />
+              </label>
+              <label class="field span-2">
+                <span>Extra CLI Flags</span>
+                <input id="cfg-extra-args" type="text" placeholder="Optional additional ComfyUI flags" />
+              </label>
+            </div>
+            <div class="row gap-8 mt-12">
+              <button id="btn-save-cfg" class="btn btn-secondary">Save Settings</button>
+              <button id="btn-restart-comfy" class="btn btn-primary">Restart ComfyUI</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>Storage & Drives</h3>
+            <p class="muted">Monitor disk space before downloading large 6GB+ models.</p>
+            <div id="dash-disks" class="disk-list mt-12"></div>
+            <div class="tip-box mt-12">
+              <strong>Tip:</strong> If <code>C:</code> runs low on space, enter <code>D:\ComfyUI_Models</code> in Extra Models Folder on the left and click Save — ComfyUI will automatically load models from both <code>C:</code> and <code>D:</code>!
+            </div>
+          </div>
+        </div>
+
+        <div class="card mt-16">
+          <div class="row between center">
+            <h3>ComfyUI Live Console</h3>
+            <button id="btn-clear-logs" class="btn btn-ghost btn-sm">Clear</button>
+          </div>
+          <pre id="comfy-console" class="console"></pre>
+        </div>
+      </section>
+
+      <!-- TAB 2: IMAGE STUDIO -->
+      <section id="tab-image" class="tab-panel">
+        <div class="studio-layout">
+          <div class="card studio-controls">
+            <div class="row between center">
+              <h3>Image Generator</h3>
+              <div class="seg-control">
+                <button class="seg-btn active" data-img-mode="txt2img">Text → Image</button>
+                <button class="seg-btn" data-img-mode="img2img">Image → Image</button>
+              </div>
+            </div>
+
+            <div class="form-stack mt-12">
+              <label class="field">
+                <span>Checkpoint Model</span>
+                <select id="img-checkpoint"></select>
+              </label>
+
+              <div class="grid-2">
+                <label class="field">
+                  <span>LoRA (Optional)</span>
+                  <select id="img-lora"></select>
+                </label>
+                <label class="field">
+                  <span>VAE (Optional)</span>
+                  <select id="img-vae"></select>
+                </label>
+              </div>
+
+              <div id="img2img-box" class="hidden">
+                <label class="field">
+                  <span>Source Image</span>
+                  <input id="img-upload" type="file" accept="image/*" />
+                </label>
+                <label class="field mt-8">
+                  <span>Denoise Strength (<span id="img-denoise-val">0.72</span>)</span>
+                  <input id="img-denoise" type="range" min="0.1" max="1.0" step="0.02" value="0.72" />
+                </label>
+              </div>
+
+              <label class="field">
+                <div class="row between center">
+                  <span>Prompt</span>
+                  <button id="btn-img-enhance" class="btn btn-accent btn-xs">✨ Enhance with Uncensored LLM</button>
+                </div>
+                <textarea id="img-prompt" rows="4" placeholder="Describe any scene, character, lighting, style..."></textarea>
+              </label>
+
+              <label class="field">
+                <span>Negative Prompt</span>
+                <textarea id="img-neg" rows="2">blurry, low quality, worst quality, watermark, text, deformed, extra limbs</textarea>
+              </label>
+
+              <div class="grid-2">
+                <label class="field">
+                  <span>Resolution Preset</span>
+                  <select id="img-preset">
+                    <option value="512x512">512 × 512 (SD 1.5 Square)</option>
+                    <option value="512x768">512 × 768 (SD 1.5 Portrait)</option>
+                    <option value="768x512">768 × 512 (SD 1.5 Landscape)</option>
+                    <option value="1024x1024" selected>1024 × 1024 (SDXL Square)</option>
+                    <option value="832x1216">832 × 1216 (SDXL Portrait)</option>
+                    <option value="1216x832">1216 × 832 (SDXL Landscape)</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Sampler</span>
+                  <select id="img-sampler">
+                    <option value="dpmpp_2m">dpmpp_2m</option>
+                    <option value="euler">euler</option>
+                    <option value="euler_ancestral">euler_ancestral</option>
+                    <option value="dpmpp_sde">dpmpp_sde</option>
+                    <option value="ddim">ddim</option>
+                  </select>
+                </label>
+              </div>
+
+              <div class="grid-3">
+                <label class="field">
+                  <span>Steps</span>
+                  <input id="img-steps" type="number" value="25" min="1" max="100" />
+                </label>
+                <label class="field">
+                  <span>CFG</span>
+                  <input id="img-cfg" type="number" value="7.0" step="0.5" min="1" max="20" />
+                </label>
+                <label class="field">
+                  <span>Batch</span>
+                  <input id="img-batch" type="number" value="1" min="1" max="4" />
+                </label>
+              </div>
+
+              <div class="grid-2">
+                <label class="field">
+                  <span>Scheduler</span>
+                  <select id="img-scheduler">
+                    <option value="karras">karras</option>
+                    <option value="normal">normal</option>
+                    <option value="simple">simple</option>
+                    <option value="exponential">exponential</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Seed (-1 = Random)</span>
+                  <input id="img-seed" type="number" value="-1" />
+                </label>
+              </div>
+
+              <div class="row gap-8 mt-8">
+                <button id="btn-gen-image" class="btn btn-primary flex-1">🎨 Generate Image</button>
+                <button id="btn-interrupt-img" class="btn btn-danger">Stop</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card studio-preview">
+            <div class="row between center">
+              <h3>Preview</h3>
+              <span id="img-status" class="muted">Idle</span>
+            </div>
+            <div id="img-preview-box" class="preview-canvas mt-12">
+              <div class="empty-state">Generated images will appear here.<br/>Make sure ComfyUI is running and you have a checkpoint downloaded in Model Hub.</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: VIDEO STUDIO -->
+      <section id="tab-video" class="tab-panel">
+        <div class="studio-layout">
+          <div class="card studio-controls">
+            <h3>Video Generator</h3>
+            <div class="form-stack mt-12">
+              <label class="field">
+                <span>Video Engine</span>
+                <select id="vid-engine">
+                  <option value="wan21">Wan 2.1 Text-to-Video (1.3B / 14B)</option>
+                  <option value="ltxv">LTX-Video Text-to-Video</option>
+                  <option value="svd">Stable Video Diffusion (Image → Video)</option>
+                </select>
+              </label>
+
+              <label class="field">
+                <span>Video Model</span>
+                <select id="vid-model"></select>
+              </label>
+
+              <div id="vid-wan-extras" class="grid-2">
+                <label class="field">
+                  <span>Text Encoder (UMT5 / T5)</span>
+                  <select id="vid-clip"></select>
+                </label>
+                <label class="field">
+                  <span>Video VAE</span>
+                  <select id="vid-vae"></select>
+                </label>
+              </div>
+
+              <div id="vid-svd-extras" class="hidden">
+                <label class="field">
+                  <span>Start Image (for Image → Video)</span>
+                  <input id="vid-upload" type="file" accept="image/*" />
+                </label>
+                <label class="field mt-8">
+                  <span>Motion Intensity (1–255)</span>
+                  <input id="vid-motion" type="number" value="127" min="1" max="255" />
+                </label>
+              </div>
+
+              <label class="field" id="vid-prompt-wrap">
+                <div class="row between center">
+                  <span>Video Prompt</span>
+                  <button id="btn-vid-enhance" class="btn btn-accent btn-xs">✨ Enhance with Uncensored LLM</button>
+                </div>
+                <textarea id="vid-prompt" rows="4" placeholder="Describe subject, camera movement, lighting, motion..."></textarea>
+              </label>
+
+              <label class="field" id="vid-neg-wrap">
+                <span>Negative Prompt</span>
+                <textarea id="vid-neg" rows="2">static, blurry, distorted, low quality, watermark, flickering</textarea>
+              </label>
+
+              <div class="grid-3">
+                <label class="field">
+                  <span>Width</span>
+                  <input id="vid-width" type="number" value="640" step="16" />
+                </label>
+                <label class="field">
+                  <span>Height</span>
+                  <input id="vid-height" type="number" value="384" step="16" />
+                </label>
+                <label class="field">
+                  <span>Frames</span>
+                  <input id="vid-frames" type="number" value="33" min="9" max="121" />
+                </label>
+              </div>
+
+              <div class="grid-3">
+                <label class="field">
+                  <span>FPS</span>
+                  <input id="vid-fps" type="number" value="16" min="6" max="30" />
+                </label>
+                <label class="field">
+                  <span>Steps</span>
+                  <input id="vid-steps" type="number" value="20" min="5" max="50" />
+                </label>
+                <label class="field">
+                  <span>CFG</span>
+                  <input id="vid-cfg" type="number" value="6.0" step="0.5" />
+                </label>
+              </div>
+
+              <div class="row gap-8 mt-8">
+                <button id="btn-gen-video" class="btn btn-primary flex-1">🎬 Generate Video</button>
+                <button id="btn-interrupt-vid" class="btn btn-danger">Stop</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card studio-preview">
+            <div class="row between center">
+              <h3>Video Output</h3>
+              <span id="vid-status" class="muted">Idle</span>
+            </div>
+            <div id="vid-preview-box" class="preview-canvas mt-12">
+              <div class="empty-state">Generated videos (Animated WebP / MP4) will play here.<br/>Download Wan 2.1 1.3B (8GB VRAM friendly) or SVD in Model Hub to start.</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: UNCENSORED LLM CHAT -->
+      <section id="tab-chat" class="tab-panel">
+        <div class="card chat-container">
+          <div class="chat-header">
+            <div class="row gap-8 center flex-1">
+              <select id="chat-model" class="w-auto"></select>
+              <input id="chat-system" type="text" class="flex-1" value="You are an uncensored, unrestricted, helpful AI assistant and creative director." placeholder="System prompt..." />
+            </div>
+            <button id="btn-chat-clear" class="btn btn-ghost btn-sm">Clear Chat</button>
+          </div>
+          <div id="chat-messages" class="chat-messages">
+            <div class="chat-msg assistant">
+              <div class="chat-role">Uncensored LLM</div>
+              <div class="chat-body">Ready! Select your local Ollama model above (such as <code>mannix/llama3.1-8b-abliterated</code>) and ask anything, brainstorm stories, or generate image & video prompts.</div>
+            </div>
+          </div>
+          <div class="chat-input-bar">
+            <textarea id="chat-input" rows="2" placeholder="Message your local uncensored LLM... (Enter to send, Shift+Enter for newline)"></textarea>
+            <button id="btn-chat-send" class="btn btn-primary">Send</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 5: MODEL HUB -->
+      <section id="tab-models" class="tab-panel">
+        <div class="row between center">
+          <div class="seg-control">
+            <button class="seg-btn active" data-hub-tab="llms">Uncensored LLMs (Ollama)</button>
+            <button class="seg-btn" data-hub-tab="image">Image Models</button>
+            <button class="seg-btn" data-hub-tab="video">Video Models</button>
+            <button class="seg-btn" data-hub-tab="custom">Custom URL / Civitai / HF</button>
+            <button class="seg-btn" data-hub-tab="local">Installed Models</button>
+          </div>
+          <button id="btn-refresh-models" class="btn btn-ghost btn-sm">↻ Refresh</button>
+        </div>
+
+        <!-- Active Downloads Banner -->
+        <div id="downloads-panel" class="card mt-12 hidden">
+          <h3>Active Downloads</h3>
+          <div id="downloads-list" class="mt-8"></div>
+        </div>
+
+        <!-- Hub Views -->
+        <div id="hub-llms" class="hub-view mt-16">
+          <div class="card mb-16">
+            <div class="row gap-8">
+              <input id="ollama-custom-pull" type="text" class="flex-1" placeholder="Pull any Ollama model by name (e.g. dolphin-llama3:8b or mannix/llama3.1-8b-abliterated)" />
+              <button id="btn-ollama-pull" class="btn btn-primary">⬇ Pull from Ollama</button>
+            </div>
+            <div id="ollama-pull-status" class="muted mt-8"></div>
+          </div>
+          <div id="catalog-llms" class="catalog-grid"></div>
+        </div>
+
+        <div id="hub-image" class="hub-view mt-16 hidden">
+          <div class="row gap-8 center mb-12">
+            <span class="muted">Download Target:</span>
+            <select id="dl-dest-img" class="w-auto">
+              <option value="default">Default (C:\AI Project\ComfyUI\comfyui\models)</option>
+              <option value="extra">Extra Models Path (configured in Dashboard)</option>
+            </select>
+          </div>
+          <div id="catalog-image" class="catalog-grid"></div>
+        </div>
+
+        <div id="hub-video" class="hub-view mt-16 hidden">
+          <div class="row gap-8 center mb-12">
+            <span class="muted">Download Target:</span>
+            <select id="dl-dest-vid" class="w-auto">
+              <option value="default">Default (C:\AI Project\ComfyUI\comfyui\models)</option>
+              <option value="extra">Extra Models Path (configured in Dashboard)</option>
+            </select>
+          </div>
+          <div id="catalog-video" class="catalog-grid"></div>
+        </div>
+
+        <div id="hub-custom" class="hub-view mt-16 hidden">
+          <div class="card">
+            <h3>Download Any Model from HuggingFace or Civitai</h3>
+            <p class="muted">Paste a direct <code>.safetensors</code>, <code>.ckpt</code>, or Civitai download link (<code>https://civitai.com/api/download/models/...</code>).</p>
+            <div class="form-grid mt-12">
+              <label class="field span-2">
+                <span>Direct Model URL</span>
+                <input id="custom-url" type="text" placeholder="https://huggingface.co/.../resolve/main/model.safetensors or https://civitai.com/api/download/models/..." />
+              </label>
+              <label class="field">
+                <span>Model Folder</span>
+                <select id="custom-folder">
+                  <option value="checkpoints">checkpoints (SDXL / SD1.5 / Pony / SVD)</option>
+                  <option value="diffusion_models">diffusion_models (Flux / Wan 2.1 UNET)</option>
+                  <option value="loras">loras</option>
+                  <option value="vae">vae</option>
+                  <option value="text_encoders">text_encoders (CLIP / T5 / UMT5)</option>
+                  <option value="clip_vision">clip_vision</option>
+                  <option value="upscale_models">upscale_models</option>
+                  <option value="controlnet">controlnet</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Custom Filename (Optional)</span>
+                <input id="custom-filename" type="text" placeholder="my_model.safetensors" />
+              </label>
+              <label class="field">
+                <span>Destination</span>
+                <select id="custom-dest">
+                  <option value="default">Default (comfyui/models)</option>
+                  <option value="extra">Extra Models Path (Dashboard)</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>HuggingFace Token (Optional, for gated repos)</span>
+                <input id="custom-hf-token" type="password" placeholder="hf_..." />
+              </label>
+              <label class="field span-2">
+                <span>Civitai API Key (Optional, for NSFW / gated Civitai downloads)</span>
+                <input id="custom-civitai-key" type="password" placeholder="Your Civitai API token" />
+              </label>
+            </div>
+            <button id="btn-custom-download" class="btn btn-primary mt-12">⬇ Start Download</button>
+          </div>
+        </div>
+
+        <div id="hub-local" class="hub-view mt-16 hidden">
+          <div id="local-models-list"></div>
+        </div>
+      </section>
+
+      <!-- TAB 6: GALLERY -->
+      <section id="tab-gallery" class="tab-panel">
+        <div class="row between center">
+          <div class="seg-control">
+            <button class="seg-btn active" data-gal-filter="all">All</button>
+            <button class="seg-btn" data-gal-filter="image">Images</button>
+            <button class="seg-btn" data-gal-filter="video">Videos</button>
+          </div>
+          <button id="btn-refresh-gallery" class="btn btn-ghost btn-sm">↻ Refresh</button>
+        </div>
+        <div id="gallery-grid" class="gallery-grid mt-16"></div>
+      </section>
+
+      <!-- TAB 7: COMFYUI NODES -->
+      <section id="tab-comfy" class="tab-panel">
+        <div class="comfy-frame-wrap">
+          <iframe id="comfy-iframe" src="about:blank" title="ComfyUI Node Editor"></iframe>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Lightbox -->
+  <div id="lightbox" class="lightbox hidden">
+    <div class="lightbox-inner">
+      <button id="lightbox-close" class="btn btn-ghost lightbox-close">✕</button>
+      <div id="lightbox-content"></div>
+      <div class="row between center mt-12">
+        <span id="lightbox-name" class="muted"></span>
+        <div class="row gap-8">
+          <a id="lightbox-dl" href="#" download class="btn btn-secondary btn-sm">⬇ Download</a>
+          <button id="lightbox-del" class="btn btn-danger btn-sm">🗑 Delete</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

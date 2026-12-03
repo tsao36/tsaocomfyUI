@@ -1,0 +1,421 @@
+import http from "node:http";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { ComfyManager } from "./lib/comfyManager.js";
+import { ModelDownloader } from "./lib/downloader.js";
+import { OllamaClient } from "./lib/ollamaClient.js";
+import { MODEL_CATALOG } from "./lib/modelCatalog.js";
+import { getDiskUsage, getGpuInfo, scanLocalModels, MODEL_FOLDERS } from "./lib/systemInfo.js";
+import { buildImageWorkflow, buildVideoWorkflow } from "./lib/workflowBuilder.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT_DIR = path.resolve(__dirname, "..");
+const COMFY_DIR = path.join(ROOT_DIR, "comfyui");
+const PUBLIC_DIR = path.join(__dirname, "public");
+const CONFIG_PATH = path.join(__dirname, "data", "config.json");
+const PORT = Number(process.env.PORT || 3000);
+
+const comfy = new ComfyManager({ comfyDir: COMFY_DIR, configPath: CONFIG_PATH });
+const downloader = new ModelDownloader();
+const ollama = new OllamaClient();
+
+const sseClients = new Set();
+
+function broadcastSSE(event, data) {
+  const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  for (const res of sseClients) {
+    try {
+      res.write(payload);
+    } catch {
+      sseClients.delete(res);
+    }
+  }
+}
+
+comfy.on("log", (entry) => broadcastSSE("comfy_log", entry));
+comfy.on("status", (state) => broadcastSSE("comfy_status", state));
+downloader.on("progress", (job) => broadcastSSE("download_progress", job));
+
+const MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".mp4": "video/mp4",
+  ".webm": "video/webm"
+};
+
+function sendJson(res, status, data) {
+  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
+  res.end(JSON.stringify(data));
+}
+
+async function readJsonBody(req, maxBytes = 25 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on("data", (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        reject(new Error("Payload too large"));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      const raw = Buffer.concat(chunks).toString("utf-8");
+      if (!raw.trim()) return resolve({});
+      try {
+        resolve(JSON.parse(raw));
+      } catch (e) {
+        reject(new Error("Invalid JSON body"));
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+function listGalleryFiles() {
+  const outDir = path.join(COMFY_DIR, "output");
+  if (!fs.existsSync(outDir)) return [];
+  const exts = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".webm"]);
+  const items = [];
+  const walk = (dir, relBase = "") => {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      const rel = relBase ? `${relBase}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        walk(full, rel);
+      } else if (entry.isFile()) {
+        const ext = path.extname(entry.name).toLowerCase();
+        if (!exts.has(ext)) continue;
+        try {
+          const st = fs.statSync(full);
+          const isVideo =
+            ext === ".mp4" ||
+            ext === ".webm" ||
+            (ext === ".webp" && entry.name.toLowerCase().includes("vid")) ||
+            ext === ".gif";
+          items.push({
+            filename: entry.name,
+            relPath: rel,
+            url: `/media/${encodeURIComponent(rel)}`,
+            type: isVideo ? "video" : "image",
+            ext,
+            sizeBytes: st.size,
+            createdAt: st.mtime.toISOString(),
+            mtimeMs: st.mtimeMs
+          });
+        } catch {
+          // ignore
+        }
+      }
+    }
+  };
+  walk(outDir);
+  items.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return items;
+}
+
+async function submitToComfy(workflow) {
+  const health = await comfy.checkHealth();
+  if (!health.alive) {
+    throw new Error("ComfyUI is not running. Start ComfyUI from the Dashboard first.");
+  }
+  const clientId = "amd-comfyui-studio";
+  const res = await fetch(`${comfy.baseUrl}/prompt`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ prompt: workflow, client_id: clientId })
+  });
+  const data = await res.json();
+  if (!res.ok || data.error) {
+    const errMsg = data.error?.message || data.node_errors ? JSON.stringify(data) : `ComfyUI HTTP ${res.status}`;
+    throw new Error(errMsg);
+  }
+  return data;
+}
+
+function serveStatic(req, res, pathname) {
+  let filePath = path.join(PUBLIC_DIR, pathname === "/" ? "index.html" : pathname);
+  if (!filePath.startsWith(PUBLIC_DIR)) {
+    res.writeHead(403);
+    res.end("Forbidden");
+    return;
+  }
+  if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+    filePath = path.join(PUBLIC_DIR, "index.html");
+  }
+  const ext = path.extname(filePath).toLowerCase();
+  res.writeHead(200, { "Content-Type": MIME[ext] || "application/octet-stream" });
+  fs.createReadStream(filePath).pipe(res);
+}
+
+function serveMedia(req, res, encodedRel) {
+  const rel = decodeURIComponent(encodedRel);
+  const outDir = path.join(COMFY_DIR, "output");
+  const fullPath = path.resolve(outDir, rel);
+  if (!fullPath.startsWith(outDir) || !fs.existsSync(fullPath)) {
+    res.writeHead(404);
+    res.end("Not found");
+    return;
+  }
+  const stat = fs.statSync(fullPath);
+  const ext = path.extname(fullPath).toLowerCase();
+  const contentType = MIME[ext] || "application/octet-stream";
+  const range = req.headers.range;
+
+  if (range) {
+    const parts = range.replace(/bytes=/, "").split("-");
+    const start = parseInt(parts[0], 10);
+    const end = parts[1] ? parseInt(parts[1], 10) : stat.size - 1;
+    res.writeHead(206, {
+      "Content-Range": `bytes ${start}-${end}/${stat.size}`,
+      "Accept-Ranges": "bytes",
+      "Content-Length": end - start + 1,
+      "Content-Type": contentType
+    });
+    fs.createReadStream(fullPath, { start, end }).pipe(res);
+  } else {
+    res.writeHead(200, {
+      "Content-Length": stat.size,
+      "Content-Type": contentType
+    });
+    fs.createReadStream(fullPath).pipe(res);
+  }
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, `http://${req.headers.host}`);
+  const pathname = url.pathname;
+
+  try {
+    // SSE stream
+    if (req.method === "GET" && pathname === "/api/events") {
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "no-cache",
+        Connection: "keep-alive"
+      });
+      res.write(`event: comfy_status\ndata: ${JSON.stringify(comfy.getState())}\n\n`);
+      sseClients.add(res);
+      req.on("close", () => sseClients.delete(res));
+      return;
+    }
+
+    // Media serving
+    if (req.method === "GET" && pathname.startsWith("/media/")) {
+      return serveMedia(req, res, pathname.slice("/media/".length));
+    }
+
+    // System overview
+    if (req.method === "GET" && pathname === "/api/system") {
+      const [disks, gpu, health, ollamaStatus] = await Promise.all([
+        getDiskUsage(),
+        getGpuInfo(),
+        comfy.checkHealth(),
+        ollama.getStatus()
+      ]);
+      return sendJson(res, 200, {
+        disks,
+        gpu,
+        comfy: { ...comfy.getState(), alive: health.alive, stats: health.stats },
+        ollama: ollamaStatus,
+        paths: {
+          root: ROOT_DIR,
+          comfyDir: COMFY_DIR,
+          modelsRoots: comfy.modelsRoots
+        }
+      });
+    }
+
+    // ComfyUI Engine Controls
+    if (req.method === "GET" && pathname === "/api/comfy/logs") {
+      return sendJson(res, 200, { logs: comfy.logs });
+    }
+    if (req.method === "POST" && pathname === "/api/comfy/start") {
+      const state = await comfy.start();
+      return sendJson(res, 200, state);
+    }
+    if (req.method === "POST" && pathname === "/api/comfy/stop") {
+      const state = await comfy.stop();
+      return sendJson(res, 200, state);
+    }
+    if (req.method === "POST" && pathname === "/api/comfy/restart") {
+      const state = await comfy.restart();
+      return sendJson(res, 200, state);
+    }
+    if (req.method === "POST" && pathname === "/api/comfy/config") {
+      const body = await readJsonBody(req);
+      const updated = comfy.saveConfig(body);
+      return sendJson(res, 200, { config: updated, modelsRoots: comfy.modelsRoots });
+    }
+    if (req.method === "GET" && pathname === "/api/comfy/queue") {
+      const health = await comfy.checkHealth();
+      if (!health.alive) return sendJson(res, 200, { queue_running: [], queue_pending: [] });
+      const r = await fetch(`${comfy.baseUrl}/queue`);
+      return sendJson(res, 200, await r.json());
+    }
+    if (req.method === "POST" && pathname === "/api/comfy/interrupt") {
+      const health = await comfy.checkHealth();
+      if (health.alive) {
+        await fetch(`${comfy.baseUrl}/interrupt`, { method: "POST" });
+      }
+      return sendJson(res, 200, { ok: true });
+    }
+    if (req.method === "GET" && pathname.startsWith("/api/comfy/history/")) {
+      const promptId = pathname.slice("/api/comfy/history/".length);
+      const health = await comfy.checkHealth();
+      if (!health.alive) return sendJson(res, 503, { error: "ComfyUI offline" });
+      const r = await fetch(`${comfy.baseUrl}/history/${encodeURIComponent(promptId)}`);
+      const data = await r.json();
+      return sendJson(res, 200, data);
+    }
+    if (req.method === "POST" && pathname === "/api/comfy/upload-image") {
+      const body = await readJsonBody(req);
+      const { dataUrl, filename = `upload_${Date.now()}.png` } = body;
+      if (!dataUrl || !dataUrl.includes(",")) {
+        return sendJson(res, 400, { error: "Invalid image dataUrl" });
+      }
+      const base64 = dataUrl.split(",")[1];
+      const buf = Buffer.from(base64, "base64");
+      const safeName = filename.replace(/[^a-zA-Z0-9._-]/g, "_");
+      const inputDir = path.join(COMFY_DIR, "input");
+      fs.mkdirSync(inputDir, { recursive: true });
+      fs.writeFileSync(path.join(inputDir, safeName), buf);
+      return sendJson(res, 200, { filename: safeName });
+    }
+
+    // Generation endpoints
+    if (req.method === "POST" && pathname === "/api/generate/image") {
+      const body = await readJsonBody(req);
+      if (!body.checkpoint) {
+        return sendJson(res, 400, { error: "Please select a checkpoint model first (download one in Model Hub if empty)." });
+      }
+      const workflow = buildImageWorkflow(body);
+      const submitted = await submitToComfy(workflow);
+      return sendJson(res, 200, { ...submitted, workflow });
+    }
+
+    if (req.method === "POST" && pathname === "/api/generate/video") {
+      const body = await readJsonBody(req);
+      if (!body.model) {
+        return sendJson(res, 400, { error: "Please select a video model first (download Wan 2.1, LTX-Video, or SVD in Model Hub)." });
+      }
+      const workflow = buildVideoWorkflow(body);
+      const submitted = await submitToComfy(workflow);
+      return sendJson(res, 200, { ...submitted, workflow });
+    }
+
+    // Model Hub & Downloads
+    if (req.method === "GET" && pathname === "/api/models/catalog") {
+      return sendJson(res, 200, MODEL_CATALOG);
+    }
+    if (req.method === "GET" && pathname === "/api/models/local") {
+      const local = scanLocalModels(comfy.modelsRoots);
+      return sendJson(res, 200, { models: local, roots: comfy.modelsRoots });
+    }
+    if (req.method === "GET" && pathname === "/api/models/downloads") {
+      return sendJson(res, 200, { jobs: downloader.listJobs() });
+    }
+    if (req.method === "POST" && pathname === "/api/models/download") {
+      const body = await readJsonBody(req);
+      const { url, folder = "checkpoints", filename = "", destination = "default", hfToken = "", civitaiKey = "" } = body;
+      if (!url || !/^https?:\/\//i.test(url)) {
+        return sendJson(res, 400, { error: "Valid http/https download URL is required" });
+      }
+      if (!MODEL_FOLDERS.includes(folder)) {
+        return sendJson(res, 400, { error: `Invalid model folder: ${folder}` });
+      }
+      let baseRoot = path.join(COMFY_DIR, "models");
+      if (destination === "extra" && comfy.config.extraModelsPath?.trim()) {
+        baseRoot = comfy.config.extraModelsPath.trim();
+      }
+      const targetDir = path.join(baseRoot, folder);
+      const job = downloader.startDownload({ url, targetDir, filename, hfToken, civitaiKey });
+      return sendJson(res, 200, { job });
+    }
+    if (req.method === "POST" && pathname.startsWith("/api/models/downloads/") && pathname.endsWith("/cancel")) {
+      const id = pathname.slice("/api/models/downloads/".length, -"/cancel".length);
+      return sendJson(res, 200, { cancelled: downloader.cancel(id) });
+    }
+    if (req.method === "POST" && pathname === "/api/models/delete") {
+      const body = await readJsonBody(req);
+      const targetPath = path.resolve(body.path || "");
+      const allowed = comfy.modelsRoots.some((r) => targetPath.startsWith(path.resolve(r)));
+      if (!allowed || !fs.existsSync(targetPath)) {
+        return sendJson(res, 400, { error: "Invalid or missing model file path" });
+      }
+      fs.unlinkSync(targetPath);
+      return sendJson(res, 200, { deleted: targetPath });
+    }
+
+    // Ollama Uncensored LLM endpoints
+    if (req.method === "GET" && pathname === "/api/ollama/status") {
+      return sendJson(res, 200, await ollama.getStatus());
+    }
+    if (req.method === "POST" && pathname === "/api/ollama/chat") {
+      const body = await readJsonBody(req);
+      return await ollama.streamChat(body, res);
+    }
+    if (req.method === "POST" && pathname === "/api/ollama/pull") {
+      const body = await readJsonBody(req);
+      if (!body.name) return sendJson(res, 400, { error: "Model name required" });
+      return await ollama.streamPull(body.name, res);
+    }
+    if (req.method === "POST" && pathname === "/api/ollama/delete") {
+      const body = await readJsonBody(req);
+      return sendJson(res, 200, await ollama.deleteModel(body.name));
+    }
+    if (req.method === "POST" && pathname === "/api/ollama/enhance-prompt") {
+      const body = await readJsonBody(req);
+      const result = await ollama.enhancePrompt(body);
+      return sendJson(res, 200, result);
+    }
+
+    // Gallery endpoints
+    if (req.method === "GET" && pathname === "/api/gallery") {
+      return sendJson(res, 200, { items: listGalleryFiles() });
+    }
+    if (req.method === "POST" && pathname === "/api/gallery/delete") {
+      const body = await readJsonBody(req);
+      const outDir = path.join(COMFY_DIR, "output");
+      const fullPath = path.resolve(outDir, body.relPath || "");
+      if (!fullPath.startsWith(outDir) || !fs.existsSync(fullPath)) {
+        return sendJson(res, 400, { error: "File not found" });
+      }
+      fs.unlinkSync(fullPath);
+      return sendJson(res, 200, { deleted: body.relPath });
+    }
+
+    // Static frontend
+    if (req.method === "GET") {
+      return serveStatic(req, res, pathname);
+    }
+
+    sendJson(res, 404, { error: "Not found" });
+  } catch (err) {
+    console.error("[API ERROR]", pathname, err);
+    if (!res.headersSent) {
+      sendJson(res, 500, { error: err.message || "Internal server error" });
+    }
+  }
+});
+
+server.listen(PORT, "127.0.0.1", () => {
+  console.log(`AMD ComfyUI Studio WebApp running at http://127.0.0.1:${PORT}`);
+});

@@ -1,0 +1,22 @@
+# Upstream ComfyUI runtime, Python venv, models, and generated outputs
+comfyui/
+
+# Local runtime configuration & machine-specific paths
+webapp/data/
+
+# Node / OS / Editor
+node_modules/
+*.log
+.DS_Store
+Thumbs.db
+.env
+
+# Model weights & partial downloads
+*.safetensors
+*.ckpt
+*.pt
+*.pth
+*.bin
+*.gguf
+*.onnx
+*.part

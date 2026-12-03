@@ -1,0 +1,364 @@
+export function buildImageWorkflow(params) {
+  const {
+    checkpoint,
+    vae = "",
+    lora = "",
+    loraStrength = 0.8,
+    prompt = "masterpiece, best quality, cinematic lighting",
+    negativePrompt = "blurry, low quality, watermark, text, deformed",
+    width = 1024,
+    height = 1024,
+    steps = 25,
+    cfg = 7.0,
+    sampler = "dpmpp_2m",
+    scheduler = "karras",
+    seed = Math.floor(Math.random() * 2147483647),
+    batchSize = 1,
+    mode = "txt2img",
+    inputImage = "",
+    denoise = 0.72
+  } = params;
+
+  const workflow = {
+    "1": {
+      class_type: "CheckpointLoaderSimple",
+      inputs: { ckpt_name: checkpoint }
+    },
+    "2": {
+      class_type: "CLIPTextEncode",
+      inputs: {
+        text: prompt,
+        clip: ["1", 1]
+      }
+    },
+    "3": {
+      class_type: "CLIPTextEncode",
+      inputs: {
+        text: negativePrompt,
+        clip: ["1", 1]
+      }
+    },
+    "5": {
+      class_type: "KSampler",
+      inputs: {
+        seed: Number(seed),
+        steps: Number(steps),
+        cfg: Number(cfg),
+        sampler_name: sampler,
+        scheduler,
+        denoise: mode === "img2img" ? Number(denoise) : 1.0,
+        model: ["1", 0],
+        positive: ["2", 0],
+        negative: ["3", 0],
+        latent_image: ["4", 0]
+      }
+    },
+    "6": {
+      class_type: "VAEDecode",
+      inputs: {
+        samples: ["5", 0],
+        vae: ["1", 2]
+      }
+    },
+    "7": {
+      class_type: "SaveImage",
+      inputs: {
+        filename_prefix: "studio_img",
+        images: ["6", 0]
+      }
+    }
+  };
+
+  if (vae) {
+    workflow["8"] = {
+      class_type: "VAELoader",
+      inputs: { vae_name: vae }
+    };
+    workflow["6"].inputs.vae = ["8", 0];
+  }
+
+  if (lora) {
+    workflow["9"] = {
+      class_type: "LoraLoader",
+      inputs: {
+        lora_name: lora,
+        strength_model: Number(loraStrength),
+        strength_clip: Number(loraStrength),
+        model: ["1", 0],
+        clip: ["1", 1]
+      }
+    };
+    workflow["2"].inputs.clip = ["9", 1];
+    workflow["3"].inputs.clip = ["9", 1];
+    workflow["5"].inputs.model = ["9", 0];
+  }
+
+  if (mode === "img2img" && inputImage) {
+    workflow["10"] = {
+      class_type: "LoadImage",
+      inputs: { image: inputImage }
+    };
+    workflow["4"] = {
+      class_type: "VAEEncode",
+      inputs: {
+        pixels: ["10", 0],
+        vae: vae ? ["8", 0] : ["1", 2]
+      }
+    };
+  } else {
+    workflow["4"] = {
+      class_type: "EmptyLatentImage",
+      inputs: {
+        width: Number(width),
+        height: Number(height),
+        batch_size: Number(batchSize)
+      }
+    };
+  }
+
+  return workflow;
+}
+
+export function buildVideoWorkflow(params) {
+  const {
+    engine = "wan21", // wan21 | ltxv | svd
+    model,
+    vae = "",
+    textEncoder = "",
+    prompt = "cinematic smooth motion, high detail, 4k",
+    negativePrompt = "static, blurry, distorted, watermark, low quality",
+    width = 832,
+    height = 480,
+    frames = 33,
+    fps = 16,
+    steps = 20,
+    cfg = 6.0,
+    sampler = "uni_pc",
+    scheduler = "simple",
+    seed = Math.floor(Math.random() * 2147483647),
+    inputImage = "",
+    motionBucketId = 127
+  } = params;
+
+  if (engine === "svd") {
+    return {
+      "1": {
+        class_type: "ImageOnlyCheckpointLoader",
+        inputs: { ckpt_name: model }
+      },
+      "2": {
+        class_type: "LoadImage",
+        inputs: { image: inputImage }
+      },
+      "3": {
+        class_type: "SVD_img2vid_Conditioning",
+        inputs: {
+          clip_vision: ["1", 1],
+          init_image: ["2", 0],
+          vae: ["1", 2],
+          width: Number(width),
+          height: Number(height),
+          video_frames: Number(frames),
+          motion_bucket_id: Number(motionBucketId),
+          fps: Number(fps),
+          augmentation_level: 0.0
+        }
+      },
+      "4": {
+        class_type: "VideoLinearCFGGuidance",
+        inputs: {
+          model: ["1", 0],
+          min_cfg: 1.0
+        }
+      },
+      "5": {
+        class_type: "KSampler",
+        inputs: {
+          seed: Number(seed),
+          steps: Number(steps),
+          cfg: Number(cfg),
+          sampler_name: "euler",
+          scheduler: "karras",
+          denoise: 1.0,
+          model: ["4", 0],
+          positive: ["3", 0],
+          negative: ["3", 1],
+          latent_image: ["3", 2]
+        }
+      },
+      "6": {
+        class_type: "VAEDecode",
+        inputs: {
+          samples: ["5", 0],
+          vae: ["1", 2]
+        }
+      },
+      "7": {
+        class_type: "SaveAnimatedWEBP",
+        inputs: {
+          filename_prefix: "studio_vid_svd",
+          fps: Number(fps),
+          lossless: false,
+          quality: 85,
+          method: "default",
+          images: ["6", 0]
+        }
+      }
+    };
+  }
+
+  if (engine === "ltxv") {
+    return {
+      "1": {
+        class_type: "CheckpointLoaderSimple",
+        inputs: { ckpt_name: model }
+      },
+      "2": {
+        class_type: "CLIPLoader",
+        inputs: {
+          clip_name: textEncoder,
+          type: "ltxv"
+        }
+      },
+      "3": {
+        class_type: "CLIPTextEncode",
+        inputs: { text: prompt, clip: ["2", 0] }
+      },
+      "4": {
+        class_type: "CLIPTextEncode",
+        inputs: { text: negativePrompt, clip: ["2", 0] }
+      },
+      "5": {
+        class_type: "LTXVConditioning",
+        inputs: {
+          positive: ["3", 0],
+          negative: ["4", 0],
+          frame_rate: Number(fps)
+        }
+      },
+      "6": {
+        class_type: "EmptyLTXVLatentVideo",
+        inputs: {
+          width: Number(width),
+          height: Number(height),
+          length: Number(frames),
+          batch_size: 1
+        }
+      },
+      "7": {
+        class_type: "KSampler",
+        inputs: {
+          seed: Number(seed),
+          steps: Number(steps),
+          cfg: Number(cfg),
+          sampler_name: "euler",
+          scheduler: "normal",
+          denoise: 1.0,
+          model: ["1", 0],
+          positive: ["5", 0],
+          negative: ["5", 1],
+          latent_image: ["6", 0]
+        }
+      },
+      "8": {
+        class_type: "VAEDecode",
+        inputs: {
+          samples: ["7", 0],
+          vae: ["1", 2]
+        }
+      },
+      "9": {
+        class_type: "SaveAnimatedWEBP",
+        inputs: {
+          filename_prefix: "studio_vid_ltx",
+          fps: Number(fps),
+          lossless: false,
+          quality: 85,
+          method: "default",
+          images: ["8", 0]
+        }
+      }
+    };
+  }
+
+  // Default: Wan 2.1 Text-to-Video (1.3B / 14B)
+  return {
+    "1": {
+      class_type: "UNETLoader",
+      inputs: {
+        unet_name: model,
+        weight_dtype: "default"
+      }
+    },
+    "2": {
+      class_type: "CLIPLoader",
+      inputs: {
+        clip_name: textEncoder,
+        type: "wan"
+      }
+    },
+    "3": {
+      class_type: "VAELoader",
+      inputs: {
+        vae_name: vae
+      }
+    },
+    "4": {
+      class_type: "CLIPTextEncode",
+      inputs: { text: prompt, clip: ["2", 0] }
+    },
+    "5": {
+      class_type: "CLIPTextEncode",
+      inputs: { text: negativePrompt, clip: ["2", 0] }
+    },
+    "6": {
+      class_type: "EmptyHunyuanLatentVideo",
+      inputs: {
+        width: Number(width),
+        height: Number(height),
+        length: Number(frames),
+        batch_size: 1
+      }
+    },
+    "7": {
+      class_type: "ModelSamplingSD3",
+      inputs: {
+        model: ["1", 0],
+        shift: 8.0
+      }
+    },
+    "8": {
+      class_type: "KSampler",
+      inputs: {
+        seed: Number(seed),
+        steps: Number(steps),
+        cfg: Number(cfg),
+        sampler_name: sampler,
+        scheduler,
+        denoise: 1.0,
+        model: ["7", 0],
+        positive: ["4", 0],
+        negative: ["5", 0],
+        latent_image: ["6", 0]
+      }
+    },
+    "9": {
+      class_type: "VAEDecode",
+      inputs: {
+        samples: ["8", 0],
+        vae: ["3", 0]
+      }
+    },
+    "10": {
+      class_type: "SaveAnimatedWEBP",
+      inputs: {
+        filename_prefix: "studio_vid_wan",
+        fps: Number(fps),
+        lossless: false,
+        quality: 85,
+        method: "default",
+        images: ["9", 0]
+      }
+    }
+  };
+}
