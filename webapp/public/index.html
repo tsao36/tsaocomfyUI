@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Radeon ComfyUI Studio — Uncensored LLM, Image & Video</title>
+  <title>ComfyUI Studio - Uncensored LLM, Image & Video</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -13,8 +13,8 @@
       <div class="brand">
         <div class="brand-logo">R</div>
         <div>
-          <div class="brand-title">Radeon Studio</div>
-          <div class="brand-sub">ComfyUI + ROCm + Ollama</div>
+          <div class="brand-title">ComfyUI Studio</div>
+          <div class="brand-sub">ComfyUI + GPU + Ollama</div>
         </div>
       </div>
 
@@ -45,7 +45,7 @@
       <div class="sidebar-status">
         <div class="status-row">
           <span>GPU</span>
-          <span id="sb-gpu" class="badge badge-amd">RX 9060 XT</span>
+          <span id="sb-gpu" class="badge badge-amd">Detecting...</span>
         </div>
         <div class="status-row">
           <span>ComfyUI</span>
@@ -76,9 +76,9 @@
       <section id="tab-dashboard" class="tab-panel active">
         <div class="grid-3">
           <div class="card">
-            <div class="card-label">AMD Graphics Card</div>
-            <div class="card-value" id="dash-gpu-name">AMD Radeon RX 9060 XT</div>
-            <div class="card-meta" id="dash-gpu-meta">ROCm 7.2.1 Native Windows PyTorch</div>
+            <div class="card-label">Graphics Card</div>
+            <div class="card-value" id="dash-gpu-name">Detecting GPU...</div>
+            <div class="card-meta" id="dash-gpu-meta">Detecting PyTorch backend...</div>
           </div>
           <div class="card">
             <div class="card-label">ComfyUI Engine</div>
@@ -94,9 +94,17 @@
 
         <div class="grid-2 mt-16">
           <div class="card">
-            <h3>AMD ROCm Launch Settings</h3>
-            <p class="muted">Tuned for AMD Radeon RX 9060 XT (8 GB VRAM, RDNA 4).</p>
+            <h3>GPU Launch Settings</h3>
+            <p class="muted" id="dash-launch-meta">Detecting graphics hardware and PyTorch backend.</p>
             <div class="form-grid mt-12">
+              <label class="field">
+                <span>GPU Backend</span>
+                <select id="cfg-gpu-backend">
+                  <option value="auto">Auto Detect</option>
+                  <option value="cuda">NVIDIA CUDA</option>
+                  <option value="rocm">AMD ROCm</option>
+                </select>
+              </label>
               <label class="field">
                 <span>VRAM Mode</span>
                 <select id="cfg-vram">
@@ -111,7 +119,7 @@
               </label>
               <label class="checkbox-field">
                 <input id="cfg-pt-attn" type="checkbox" checked />
-                <span>--use-pytorch-cross-attention (ROCm optimal)</span>
+                <span>--use-pytorch-cross-attention</span>
               </label>
               <label class="checkbox-field">
                 <input id="cfg-fp16-vae" type="checkbox" checked />
@@ -119,7 +127,7 @@
               </label>
               <label class="field span-2">
                 <span>Optional Extra Models Folder (e.g. D:\ComfyUI_Models if C: gets low)</span>
-                <input id="cfg-extra-models" type="text" placeholder="Leave blank for C:\AI Project\ComfyUI\comfyui\models or enter D:\ComfyUI_Models" />
+                <input id="cfg-extra-models" type="text" placeholder="Leave blank to use this installation's ComfyUI models folder" />
               </label>
               <label class="field span-2">
                 <span>Extra CLI Flags</span>
@@ -440,7 +448,7 @@
           <div class="row gap-8 center mb-12">
             <span class="muted">Download Target:</span>
             <select id="dl-dest-img" class="w-auto">
-              <option value="default">Default (C:\AI Project\ComfyUI\comfyui\models)</option>
+              <option value="default">Default ComfyUI Models Folder</option>
               <option value="extra">Extra Models Path (configured in Dashboard)</option>
             </select>
           </div>
@@ -451,7 +459,7 @@
           <div class="row gap-8 center mb-12">
             <span class="muted">Download Target:</span>
             <select id="dl-dest-vid" class="w-auto">
-              <option value="default">Default (C:\AI Project\ComfyUI\comfyui\models)</option>
+              <option value="default">Default ComfyUI Models Folder</option>
               <option value="extra">Extra Models Path (configured in Dashboard)</option>
             </select>
           </div>

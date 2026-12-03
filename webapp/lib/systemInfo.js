@@ -53,19 +53,33 @@ export async function getGpuInfo() {
     ], { timeout: 5000 });
     const parsed = JSON.parse(stdout || "[]");
     const list = Array.isArray(parsed) ? parsed : [parsed];
-    const amd = list.find((g) => g?.Name?.toLowerCase().includes("amd") || g?.Name?.toLowerCase().includes("radeon")) || list[0];
+    const gpu = list.find((item) => {
+      const name = item?.Name?.toLowerCase() || "";
+      return name.includes("nvidia") || name.includes("amd") || name.includes("radeon");
+    }) || list[0];
+    const name = gpu?.Name || "Unknown GPU";
+    const isNvidia = name.toLowerCase().includes("nvidia");
     return {
-      name: amd?.Name || "AMD Radeon GPU",
-      driverVersion: amd?.DriverVersion || "Unknown",
-      backend: "AMD ROCm 7.2.1 (Native Windows PyTorch)"
+      name,
+      driverVersion: gpu?.DriverVersion || "Unknown",
+      backend: isNvidia ? "NVIDIA CUDA 13.0 (Native Windows PyTorch)" : "AMD ROCm 7.2.1 (Native Windows PyTorch)"
     };
   } catch {
     return {
-      name: "AMD Radeon RX 9060 XT",
+      name: "Unknown GPU",
       driverVersion: "Unknown",
-      backend: "AMD ROCm 7.2.1"
+      backend: "PyTorch GPU Backend"
     };
   }
+}
+
+export function classifyCheckpoint(name) {
+  const normalized = name.toLowerCase();
+  if (/svd|stable.video.diffusion|img2vid/.test(normalized)) return "svd";
+  if (/ltx/.test(normalized)) return "ltxv";
+  if (/wan/.test(normalized)) return "wan21";
+  if (/diffusion_model|text.to.video|t2v|i2v/.test(normalized)) return "video";
+  return "image";
 }
 
 export function scanLocalModels(roots) {
@@ -98,6 +112,7 @@ export function scanLocalModels(roots) {
           result[folder].push({
             name: entry.name,
             folder,
+            compatibility: folder === "checkpoints" ? classifyCheckpoint(entry.name) : "image",
             path: fullPath,
             sizeBytes: stat.size,
             sizeGB: Number((stat.size / 1073741824).toFixed(2)),

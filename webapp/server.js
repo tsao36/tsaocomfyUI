@@ -6,8 +6,13 @@ import { ComfyManager } from "./lib/comfyManager.js";
 import { ModelDownloader } from "./lib/downloader.js";
 import { OllamaClient } from "./lib/ollamaClient.js";
 import { MODEL_CATALOG } from "./lib/modelCatalog.js";
-import { getDiskUsage, getGpuInfo, scanLocalModels, MODEL_FOLDERS } from "./lib/systemInfo.js";
+import { getDiskUsage, getGpuInfo, scanLocalModels, classifyCheckpoint, MODEL_FOLDERS } from "./lib/systemInfo.js";
 import { buildImageWorkflow, buildVideoWorkflow } from "./lib/workflowBuilder.js";
+
+const existingNoProxy = process.env.NO_PROXY || process.env.no_proxy || "";
+const loopbackNoProxy = "127.0.0.1,localhost";
+process.env.NO_PROXY = existingNoProxy ? `${existingNoProxy},${loopbackNoProxy}` : loopbackNoProxy;
+process.env.no_proxy = process.env.NO_PROXY;
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, "..");
@@ -304,7 +309,13 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "POST" && pathname === "/api/generate/image") {
       const body = await readJsonBody(req);
       if (!body.checkpoint) {
-        return sendJson(res, 400, { error: "Please select a checkpoint model first (download one in Model Hub if empty)." });
+        return sendJson(res, 400, { error: "Please select an image checkpoint first (download DreamShaper or another image model in Model Hub if empty)." });
+      }
+      const compatibility = classifyCheckpoint(body.checkpoint);
+      if (compatibility !== "image") {
+        return sendJson(res, 400, {
+          error: `“${body.checkpoint}” is a ${compatibility.toUpperCase()} video model and cannot be used for text-to-image. Select an image checkpoint such as DreamShaper.`
+        });
       }
       const workflow = buildImageWorkflow(body);
       const submitted = await submitToComfy(workflow);
@@ -417,5 +428,5 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, "127.0.0.1", () => {
-  console.log(`AMD ComfyUI Studio WebApp running at http://127.0.0.1:${PORT}`);
+  console.log(`ComfyUI Studio WebApp running at http://127.0.0.1:${PORT}`);
 });

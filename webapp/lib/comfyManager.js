@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import EventEmitter from "node:events";
@@ -19,6 +19,7 @@ export class ComfyManager extends EventEmitter {
     return {
       host: "127.0.0.1",
       port: 8188,
+      gpuBackend: "auto", // auto | cuda | rocm
       vramMode: "normalvram", // normalvram | lowvram | highvram
       fp16Vae: true,
       pytorchCrossAttention: true,
@@ -165,7 +166,6 @@ export class ComfyManager extends EventEmitter {
     ];
     if (this.config.vramMode === "lowvram") args.push("--lowvram");
     else if (this.config.vramMode === "highvram") args.push("--highvram");
-    // "normalvram" is ComfyUI's default (no flag)
 
     if (this.config.pytorchCrossAttention) args.push("--use-pytorch-cross-attention");
     if (this.config.fp16Vae) args.push("--fp16-vae");
@@ -176,25 +176,49 @@ export class ComfyManager extends EventEmitter {
     return args;
   }
 
+  resolveGpuBackend() {
+    if (this.config.gpuBackend === "cuda" || this.config.gpuBackend === "rocm") {
+      return this.config.gpuBackend;
+    }
+    const probe = spawnSync("nvidia-smi", ["--query-gpu=name", "--format=csv,noheader"], {
+      windowsHide: true,
+      timeout: 3000,
+      encoding: "utf-8"
+    });
+    return probe.status === 0 && probe.stdout.trim() ? "cuda" : "rocm";
+  }
+
+  buildLaunchEnv(baseEnv = process.env) {
+    const env = {
+      ...baseEnv,
+      PYTHONUNBUFFERED: "1",
+      PYTHONIOENCODING: "utf-8"
+    };
+    if (this.resolveGpuBackend() === "cuda") {
+      env.CUDA_VISIBLE_DEVICES = "0";
+      delete env.HIP_VISIBLE_DEVICES;
+    } else {
+      env.HIP_VISIBLE_DEVICES = "0";
+      delete env.CUDA_VISIBLE_DEVICES;
+    }
+    return env;
+  }
+
   async start() {
     if (this.proc) {
       return this.getState();
     }
     if (!fs.existsSync(this.pythonExe)) {
-      throw new Error(`Python venv not found at ${this.pythonExe}. Wait for ROCm PyTorch installation to complete.`);
+      throw new Error(`Python venv not found at ${this.pythonExe}. Install ComfyUI requirements and a PyTorch build for your GPU.`);
     }
     this.syncExtraModelPaths();
     const args = this.buildArgs();
     this.status = "starting";
-    this.pushLog(`Starting ComfyUI (AMD ROCm): ${this.pythonExe} ${args.join(" ")}`, "system");
+    this.pushLog(`Starting ComfyUI: ${this.pythonExe} ${args.join(" ")}`, "system");
     this.emit("status", this.getState());
 
-    const env = {
-      ...process.env,
-      PYTHONUNBUFFERED: "1",
-      PYTHONIOENCODING: "utf-8",
-      HIP_VISIBLE_DEVICES: "0"
-    };
+    const env = this.buildLaunchEnv();
+    this.pushLog(`GPU backend: ${this.resolveGpuBackend().toUpperCase()}`, "system");
 
     const child = spawn(this.pythonExe, args, {
       cwd: this.comfyDir,

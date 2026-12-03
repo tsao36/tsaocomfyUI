@@ -118,14 +118,14 @@ function renderComfyStatus(st) {
     badge.className = "badge badge-warn";
     badge.textContent = "Starting...";
     dashVal.textContent = "Starting...";
-    dashMeta.textContent = "Loading AMD ROCm & PyTorch...";
+    dashMeta.textContent = "Loading ComfyUI & PyTorch...";
     startBtn.classList.add("hidden");
     stopBtn.classList.remove("hidden");
   } else {
     badge.className = "badge badge-off";
     badge.textContent = status === "error" ? "Error" : "Stopped";
     dashVal.textContent = status === "error" ? "Error" : "Stopped";
-    dashMeta.textContent = st.venvInstalled ? "Ready to launch on RX 9060 XT" : "Installing ROCm PyTorch venv...";
+    dashMeta.textContent = st.venvInstalled ? "Ready to launch" : "Python runtime unavailable";
     startBtn.classList.remove("hidden");
     stopBtn.classList.add("hidden");
   }
@@ -137,9 +137,10 @@ async function refreshSystem() {
     state.system = sys;
     state.ollamaModels = sys.ollama?.models || [];
 
-    $("#sb-gpu").textContent = sys.gpu.name.replace("AMD Radeon ", "");
+    $("#sb-gpu").textContent = sys.gpu.name.replace("AMD Radeon ", "").replace("NVIDIA GeForce ", "");
     $("#dash-gpu-name").textContent = sys.gpu.name;
     $("#dash-gpu-meta").textContent = `${sys.gpu.backend} · Driver ${sys.gpu.driverVersion}`;
+    $("#dash-launch-meta").textContent = `Detected ${sys.gpu.name} with ${sys.gpu.backend}`;
 
     renderComfyStatus(sys.comfy);
 
@@ -180,6 +181,7 @@ async function refreshSystem() {
     // Config fields (only populate once if untouched)
     const cfg = sys.comfy.config;
     if (cfg && !$("#cfg-port").dataset.loaded) {
+      $("#cfg-gpu-backend").value = cfg.gpuBackend || "auto";
       $("#cfg-vram").value = cfg.vramMode || "normalvram";
       $("#cfg-port").value = cfg.port || 8188;
       $("#cfg-pt-attn").checked = !!cfg.pytorchCrossAttention;
@@ -191,9 +193,14 @@ async function refreshSystem() {
 
     // Update download destination dropdowns to reflect & default to Extra Models Path when configured
     const extraPath = (cfg?.extraModelsPath || "").trim();
+    const defaultModelsPath = sys.paths?.modelsRoots?.[0];
     ["#dl-dest-img", "#dl-dest-vid", "#custom-dest"].forEach((sel) => {
       const el = $(sel);
       if (!el) return;
+      const defaultOpt = el.querySelector('option[value="default"]');
+      if (defaultOpt && defaultModelsPath) {
+        defaultOpt.textContent = `Default (${defaultModelsPath})`;
+      }
       const extraOpt = el.querySelector('option[value="extra"]');
       if (extraOpt) {
         extraOpt.textContent = extraPath
@@ -243,6 +250,7 @@ async function loadLocalModels() {
 
 function populateModelDropdowns() {
   const ckpts = state.localModels.checkpoints || [];
+  const imageCkpts = ckpts.filter((model) => !model.compatibility || model.compatibility === "image");
   const diffs = state.localModels.diffusion_models || [];
   const loras = state.localModels.loras || [];
   const vaes = state.localModels.vae || [];
@@ -261,7 +269,7 @@ function populateModelDropdowns() {
     if (prev && items.some((m) => m.name === prev)) el.value = prev;
   };
 
-  fill("#img-checkpoint", ckpts, "No checkpoints — download in Model Hub");
+  fill("#img-checkpoint", imageCkpts, "No image checkpoints — download DreamShaper or another image model");
   fill("#img-lora", loras, "None", true);
   fill("#img-vae", vaes, "Baked-in VAE", true);
 
@@ -285,10 +293,14 @@ function updateVideoModelSelects(
   $("#vid-neg-wrap").classList.toggle("hidden", isSvd);
 
   const modelEl = $("#vid-model");
-  const list = isWan ? diffs : ckpts;
+  const previous = modelEl.value;
+  const list = isWan
+    ? diffs
+    : ckpts.filter((model) => model.compatibility === (isSvd ? "svd" : "ltxv"));
   modelEl.innerHTML = list.length
     ? list.map((m) => `<option value="${m.name}">${m.name} (${m.sizeGB} GB)</option>`).join("")
-    : `<option value="">No ${isWan ? "diffusion_models" : "checkpoints"} found — download in Model Hub</option>`;
+    : `<option value="">No ${isWan ? "Wan diffusion models" : isSvd ? "SVD" : "LTX"} found — download in Model Hub</option>`;
+  if (previous && list.some((model) => model.name === previous)) modelEl.value = previous;
 
   $("#vid-clip").innerHTML = clips.length
     ? clips.map((m) => `<option value="${m.name}">${m.name} (${m.sizeGB} GB)</option>`).join("")
@@ -305,7 +317,7 @@ $("#vid-engine").addEventListener("change", () => updateVideoModelSelects());
 $("#btn-top-start").addEventListener("click", async () => {
   try {
     await api("/api/comfy/start", { method: "POST" });
-    toast("Starting ComfyUI on AMD ROCm...", "info");
+    toast("Starting ComfyUI...", "info");
   } catch (err) {
     toast(err.message, "error");
   }
@@ -332,6 +344,7 @@ $("#btn-restart-comfy").addEventListener("click", async () => {
 
 async function saveConfig() {
   const body = {
+    gpuBackend: $("#cfg-gpu-backend").value,
     vramMode: $("#cfg-vram").value,
     port: Number($("#cfg-port").value || 8188),
     pytorchCrossAttention: $("#cfg-pt-attn").checked,
@@ -392,7 +405,7 @@ $("#vid-upload").addEventListener("change", async (e) => {
 });
 
 async function pollPromptOutput(promptId, statusEl, previewBox) {
-  statusEl.textContent = "Generating on RX 9060 XT...";
+  statusEl.textContent = "Generating with ComfyUI...";
   for (let i = 0; i < 600; i++) {
     await new Promise((r) => setTimeout(r, 1500));
     try {

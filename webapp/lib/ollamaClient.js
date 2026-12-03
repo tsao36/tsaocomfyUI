@@ -1,6 +1,11 @@
 export class OllamaClient {
-  constructor(baseUrl = "http://127.0.0.1:11434") {
-    this.baseUrl = baseUrl;
+  constructor(baseUrl = process.env.OLLAMA_BASE_URL || process.env.OLLAMA_HOST || "http://127.0.0.1:11434") {
+    const normalized = /^[a-z][a-z\d+.-]*:\/\//i.test(baseUrl) ? baseUrl : `http://${baseUrl}`;
+    const url = new URL(normalized);
+    if (url.hostname === "0.0.0.0" || url.hostname === "::") {
+      url.hostname = "127.0.0.1";
+    }
+    this.baseUrl = url.toString().replace(/\/$/, "");
   }
 
   async getStatus() {

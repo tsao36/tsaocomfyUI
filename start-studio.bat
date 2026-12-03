@@ -1,7 +1,10 @@
 @echo off
-title Radeon ComfyUI Studio
-cd /d "c:\AI Project\ComfyUI\webapp"
-echo Starting Radeon ComfyUI Studio WebApp on http://127.0.0.1:3000 ...
-start "" "http://127.0.0.1:3000"
-node server.js
-pause
+title Restart ComfyUI Studio
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\restart-studio.ps1"
+if errorlevel 1 (
+  echo.
+  echo Studio restart failed. Check webapp\data\studio-error.log.
+  pause
+  exit /b 1
+)
+exit /b 0
