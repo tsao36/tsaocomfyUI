@@ -127,11 +127,33 @@ export const MODEL_CATALOG = {
       filename: "wan2.1_t2v_1.3B_fp16.safetensors",
       url: "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/diffusion_models/wan2.1_t2v_1.3B_fp16.safetensors",
       tag: "Uncensored / Text-to-Video / 8GB VRAM",
-      description: "Open-weights Wan 2.1 1.3B video diffusion model — runs smoothly on 8GB RX 9060 XT. Requires Wan VAE + UMT5 text encoder below."
+      description: "Open-weights Wan 2.1 1.3B video diffusion model — runs smoothly on 8GB VRAM. Requires Wan 2.1 VAE + UMT5-XXL FP8 text encoder below."
+    },
+    {
+      id: "wan21-t2v-14b-fp8",
+      name: "Wan 2.1 T2V 14B (FP8)",
+      size: "13.3 GB",
+      vram: "16+ GB",
+      folder: "diffusion_models",
+      filename: "wan2.1_t2v_14B_fp8_e4m3fn.safetensors",
+      url: "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/diffusion_models/wan2.1_t2v_14B_fp8_e4m3fn.safetensors",
+      tag: "Uncensored / Flagship Text-to-Video",
+      description: "Flagship open-weights Wan 2.1 14B FP8 text-to-video model with high motion fidelity and realism. Uses Wan 2.1 VAE + UMT5-XXL FP8."
+    },
+    {
+      id: "wan21-i2v-14b-480p-fp8",
+      name: "Wan 2.1 I2V 14B 480P (FP8)",
+      size: "15.3 GB",
+      vram: "16+ GB",
+      folder: "diffusion_models",
+      filename: "wan2.1_i2v_480p_14B_fp8_e4m3fn.safetensors",
+      url: "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/diffusion_models/wan2.1_i2v_480p_14B_fp8_e4m3fn.safetensors",
+      tag: "Uncensored / Image-to-Video 14B",
+      description: "Open-weights Wan 2.1 14B Image-to-Video model (480p, FP8). Uses Wan 2.1 VAE + UMT5-XXL FP8."
     },
     {
       id: "wan21-vae",
-      name: "Wan 2.1 VAE (Required for Wan)",
+      name: "Wan 2.1 VAE (Required for Wan 2.1)",
       size: "254 MB",
       vram: "1 GB",
       folder: "vae",
@@ -141,6 +163,28 @@ export const MODEL_CATALOG = {
       description: "Video VAE decoder required by Wan 2.1 Text-to-Video and Image-to-Video."
     },
     {
+      id: "wan22-ti2v-5b",
+      name: "Wan 2.2 TI2V 5B (FP16)",
+      size: "9.3 GB",
+      vram: "12+ GB",
+      folder: "diffusion_models",
+      filename: "wan2.2_ti2v_5B_fp16.safetensors",
+      url: "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/diffusion_models/wan2.2_ti2v_5B_fp16.safetensors",
+      tag: "Uncensored / Hybrid T2V & I2V / 720p",
+      description: "Next-gen open-weights Wan 2.2 5B hybrid Text-to-Video & Image-to-Video model (720p @ 24fps). Requires Wan 2.2 VAE + UMT5-XXL FP8."
+    },
+    {
+      id: "wan22-vae",
+      name: "Wan 2.2 VAE (Required for Wan 2.2)",
+      size: "1.3 GB",
+      vram: "1.5 GB",
+      folder: "vae",
+      filename: "wan2.2_vae.safetensors",
+      url: "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/vae/wan2.2_vae.safetensors",
+      tag: "Required Component / Wan 2.2",
+      description: "High-compression 3D Video VAE required by Wan 2.2 TI2V 5B."
+    },
+    {
       id: "wan21-umt5-fp8",
       name: "UMT5-XXL FP8 Text Encoder (Required for Wan)",
       size: "6.7 GB",
@@ -148,8 +192,19 @@ export const MODEL_CATALOG = {
       folder: "text_encoders",
       filename: "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
       url: "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors",
-      tag: "Required Component / Wan 2.1",
-      description: "FP8 quantized UMT5-XXL text encoder required for Wan 2.1 video generation."
+      tag: "Required Component / Wan 2.1 & 2.2",
+      description: "FP8 quantized UMT5-XXL text encoder required for Wan 2.1 and Wan 2.2 video generation."
+    },
+    {
+      id: "hunyuan-video-720p-fp8",
+      name: "HunyuanVideo 720p (FP8)",
+      size: "12.3 GB",
+      vram: "16+ GB",
+      folder: "diffusion_models",
+      filename: "hunyuan_video_720_cfgdistill_fp8_e4m3fn.safetensors",
+      url: "https://huggingface.co/Kijai/HunyuanVideo_comfy/resolve/main/hunyuan_video_720_cfgdistill_fp8_e4m3fn.safetensors",
+      tag: "Uncensored / Cinematic 720p Video",
+      description: "Open-weights HunyuanVideo 720p CFG-distilled FP8 model for cinematic photorealistic video in ComfyUI."
     },
     {
       id: "ltx-video-2b",
@@ -160,7 +215,18 @@ export const MODEL_CATALOG = {
       filename: "ltx-video-2b-v0.9.5.safetensors",
       url: "https://huggingface.co/Lightricks/LTX-Video/resolve/main/ltx-video-2b-v0.9.5.safetensors",
       tag: "Uncensored / Fast Text-to-Video",
-      description: "Fast open-weights 2B video model that works in 8GB VRAM (pair with T5-XXL FP8 text encoder)."
+      description: "Fast open-weights 2B video model that works in 8GB VRAM (pair with T5-XXL FP8 text encoder below)."
+    },
+    {
+      id: "t5xxl-fp8-text-encoder",
+      name: "T5-XXL FP8 Text Encoder (Required for LTX-Video)",
+      size: "4.8 GB",
+      vram: "5 GB",
+      folder: "text_encoders",
+      filename: "t5xxl_fp8_e4m3fn_scaled.safetensors",
+      url: "https://huggingface.co/comfyanonymous/flux_text_encoders/resolve/main/t5xxl_fp8_e4m3fn_scaled.safetensors",
+      tag: "Required Component / LTX-Video",
+      description: "Scaled FP8 T5-XXL text encoder required by LTX-Video 2B."
     },
     {
       id: "svd-xt-1.1",
