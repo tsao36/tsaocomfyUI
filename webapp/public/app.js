@@ -806,13 +806,18 @@ function renderDownloads() {
     .map((j) => {
       const mbDone = (j.downloadedBytes / 1048576).toFixed(1);
       const mbTot = j.totalBytes ? `${(j.totalBytes / 1048576).toFixed(1)} MB` : "?";
+      const isActive = j.status === "downloading" || j.status === "starting";
+      const isResumable = j.status === "paused" || j.status === "error";
+      const statusLabel = j.resumed && isActive ? `${j.status} (resumed)` : j.status;
       return `
       <div class="dl-item">
         <div class="row between center">
           <strong>${j.filename}</strong>
           <div class="row gap-8 center">
-            <span class="muted">${j.status} · ${mbDone} / ${mbTot} ${j.speedMBs ? `(${j.speedMBs} MB/s)` : ""}</span>
-            ${j.status === "downloading" || j.status === "starting" ? `<button class="btn btn-danger btn-xs" data-cancel-dl="${j.id}">Cancel</button>` : ""}
+            <span class="muted">${statusLabel} · ${mbDone} / ${mbTot} ${j.speedMBs ? `(${j.speedMBs} MB/s)` : ""}</span>
+            ${isActive ? `<button class="btn btn-xs" data-pause-dl="${j.id}">⏸ Pause</button>` : ""}
+            ${isResumable ? `<button class="btn btn-primary btn-xs" data-resume-dl="${j.id}">▶ Resume</button>` : ""}
+            ${isActive || isResumable ? `<button class="btn btn-danger btn-xs" data-cancel-dl="${j.id}">Cancel</button>` : ""}
           </div>
         </div>
         <div class="progress-track"><div class="progress-fill" style="width:${j.percent}%"></div></div>
@@ -820,6 +825,26 @@ function renderDownloads() {
       </div>`;
     })
     .join("");
+  $$("[data-pause-dl]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      await api(`/api/models/downloads/${b.dataset.pauseDl}/pause`, { method: "POST" });
+      toast("Download paused", "info");
+    })
+  );
+  $$("[data-resume-dl]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      try {
+        const res = await api(`/api/models/downloads/${b.dataset.resumeDl}/resume`, { method: "POST" });
+        if (res.job) {
+          state.downloads.set(res.job.id, res.job);
+          renderDownloads();
+        }
+        toast(`Resuming ${res.job?.filename || "download"}...`, "info");
+      } catch (err) {
+        toast(err.message, "error");
+      }
+    })
+  );
   $$("[data-cancel-dl]").forEach((b) =>
     b.addEventListener("click", () => api(`/api/models/downloads/${b.dataset.cancelDl}/cancel`, { method: "POST" }))
   );

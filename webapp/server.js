@@ -19,10 +19,11 @@ const ROOT_DIR = path.resolve(__dirname, "..");
 const COMFY_DIR = path.join(ROOT_DIR, "comfyui");
 const PUBLIC_DIR = path.join(__dirname, "public");
 const CONFIG_PATH = path.join(__dirname, "data", "config.json");
+const DOWNLOADS_STATE_PATH = path.join(__dirname, "data", "downloads.json");
 const PORT = Number(process.env.PORT || 3000);
 
 const comfy = new ComfyManager({ comfyDir: COMFY_DIR, configPath: CONFIG_PATH });
-const downloader = new ModelDownloader();
+const downloader = new ModelDownloader({ stateFile: DOWNLOADS_STATE_PATH });
 const ollama = new OllamaClient();
 
 const sseClients = new Set();
@@ -358,6 +359,22 @@ const server = http.createServer(async (req, res) => {
       }
       const targetDir = path.join(baseRoot, folder);
       const job = downloader.startDownload({ url, targetDir, filename, hfToken, civitaiKey });
+      return sendJson(res, 200, { job });
+    }
+    if (req.method === "POST" && pathname.startsWith("/api/models/downloads/") && pathname.endsWith("/pause")) {
+      const id = pathname.slice("/api/models/downloads/".length, -"/pause".length);
+      return sendJson(res, 200, { paused: downloader.pause(id) });
+    }
+    if (req.method === "POST" && pathname.startsWith("/api/models/downloads/") && pathname.endsWith("/resume")) {
+      const id = pathname.slice("/api/models/downloads/".length, -"/resume".length);
+      const body = await readJsonBody(req);
+      const job = downloader.resume(id, {
+        hfToken: body.hfToken || "",
+        civitaiKey: body.civitaiKey || ""
+      });
+      if (!job) {
+        return sendJson(res, 404, { error: "Resumable download job not found" });
+      }
       return sendJson(res, 200, { job });
     }
     if (req.method === "POST" && pathname.startsWith("/api/models/downloads/") && pathname.endsWith("/cancel")) {
