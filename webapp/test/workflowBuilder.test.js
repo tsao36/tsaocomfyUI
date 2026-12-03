@@ -141,3 +141,24 @@ test("buildVideoWorkflow defaults to the Wan graph", () => {
   assert.deepEqual(workflow["9"].inputs.vae, ["3", 0]);
   assert.equal(workflow["10"].inputs.filename_prefix, "studio_vid_wan");
 });
+
+test("buildVideoWorkflow wires optional Video LoRA into Wan graph", () => {
+  const workflow = buildVideoWorkflow({
+    engine: "wan21",
+    model: "wan2.1_t2v_14B_fp8_e4m3fn.safetensors",
+    textEncoder: "umt5.safetensors",
+    vae: "wan_2.1_vae.safetensors",
+    lora: "nsfw_lora_wan_14b_e15.safetensors",
+    loraStrength: "0.75"
+  });
+
+  assert.deepEqual(workflow["11"], {
+    class_type: "LoraLoaderModelOnly",
+    inputs: {
+      lora_name: "nsfw_lora_wan_14b_e15.safetensors",
+      strength_model: 0.75,
+      model: ["1", 0]
+    }
+  });
+  assert.deepEqual(workflow["7"].inputs.model, ["11", 0]);
+});

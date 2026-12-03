@@ -125,6 +125,8 @@ export function buildVideoWorkflow(params) {
     model,
     vae = "",
     textEncoder = "",
+    lora = "",
+    loraStrength = 0.8,
     prompt = "cinematic smooth motion, high detail, 4k",
     negativePrompt = "static, blurry, distorted, watermark, low quality",
     width = 832,
@@ -281,8 +283,8 @@ export function buildVideoWorkflow(params) {
     };
   }
 
-  // Default: Wan 2.1 Text-to-Video (1.3B / 14B)
-  return {
+  // Default: Wan 2.1 / Wan 2.2 Text-to-Video (1.3B / 5B / 14B)
+  const workflow = {
     "1": {
       class_type: "UNETLoader",
       inputs: {
@@ -361,4 +363,18 @@ export function buildVideoWorkflow(params) {
       }
     }
   };
+
+  if (lora) {
+    workflow["11"] = {
+      class_type: "LoraLoaderModelOnly",
+      inputs: {
+        lora_name: lora,
+        strength_model: Number(loraStrength),
+        model: ["1", 0]
+      }
+    };
+    workflow["7"].inputs.model = ["11", 0];
+  }
+
+  return workflow;
 }

@@ -238,6 +238,116 @@ export const MODEL_CATALOG = {
       url: "https://huggingface.co/vdo/stable-video-diffusion-img2vid-xt-1-1/resolve/main/svd_xt_1_1.safetensors",
       tag: "Uncensored / Image-to-Video",
       description: "All-in-one Image-to-Video checkpoint — animate any generated image into a 25-frame video clip."
+    },
+    {
+      id: "wan22-remix-nsfw-i2v-high-fp8",
+      name: "Wan 2.2 Remix NSFW I2V 14B High-Noise (FP8)",
+      size: "13.3 GB",
+      vram: "16+ GB",
+      folder: "diffusion_models",
+      filename: "Wan2.2_Remix_NSFW_i2v_14b_high_lighting_fp8_e4m3fn_v3.0.safetensors",
+      url: "https://huggingface.co/FX-FeiHou/wan2.2-Remix/resolve/main/NSFW/Wan2.2_Remix_NSFW_i2v_14b_high_lighting_fp8_e4m3fn_v3.0.safetensors",
+      tag: "NSFW / Wan 2.2 14B FP8 / High-Noise",
+      description: "FX-FeiHou Wan 2.2 Remix v3.0 NSFW I2V 14B high-noise FP8 diffusion model. Pair with Wan 2.2 VAE + UMT5-XXL FP8."
+    },
+    {
+      id: "wan22-remix-nsfw-i2v-low-fp8",
+      name: "Wan 2.2 Remix NSFW I2V 14B Low-Noise (FP8)",
+      size: "13.3 GB",
+      vram: "16+ GB",
+      folder: "diffusion_models",
+      filename: "Wan2.2_Remix_NSFW_i2v_14b_low_lighting_fp8_e4m3fn_v3.0.safetensors",
+      url: "https://huggingface.co/FX-FeiHou/wan2.2-Remix/resolve/main/NSFW/Wan2.2_Remix_NSFW_i2v_14b_low_lighting_fp8_e4m3fn_v3.0.safetensors",
+      tag: "NSFW / Wan 2.2 14B FP8 / Low-Noise",
+      description: "FX-FeiHou Wan 2.2 Remix v3.0 NSFW I2V 14B low-noise FP8 companion model for dual-stage Wan 2.2 workflows."
+    },
+    {
+      id: "nsfw-wan-14b-e15-fp8",
+      name: "NSFW Wan 2.1 14B Full Checkpoint (FP8)",
+      size: "13.3 GB",
+      vram: "16+ GB",
+      folder: "diffusion_models",
+      filename: "nsfw_wan_14b_e15_fp8.safetensors",
+      url: "https://huggingface.co/NSFW-API/NSFW_Wan_14b/resolve/main/nsfw_wan_14b_e15_fp8.safetensors",
+      tag: "NSFW / Wan 2.1 14B FP8",
+      description: "Full NSFW fine-tune of Wan 2.1 14B (FP8 quantized). Uses Wan 2.1 VAE + UMT5-XXL FP8."
+    },
+    {
+      id: "wan22-rapid-aio-nsfw-q4",
+      name: "Wan 2.2 14B Rapid AIO NSFW (GGUF Q4_K_M)",
+      size: "10.1 GB",
+      vram: "12 GB",
+      folder: "diffusion_models",
+      filename: "wan2.2-i2v-rapid-aio-v10-nsfw-Q4_K_M.gguf",
+      url: "https://huggingface.co/desirel/WAN2.2-14B-Rapid-AllInOne-GGUF-NSFW-v10/resolve/main/wan2.2-i2v-rapid-aio-v10-nsfw-Q4_K_M.gguf",
+      tag: "NSFW / Low-VRAM GGUF",
+      description: "Fast-step All-In-One Wan 2.2 14B I2V NSFW GGUF (Q4_K_M) for lower-VRAM GPUs. Requires ComfyUI-GGUF node."
+    },
+    {
+      id: "wan22-remix-nsfw-high-gguf-q4",
+      name: "Wan 2.2 Remix NSFW High-Noise (GGUF Q4_K_M)",
+      size: "9.0 GB",
+      vram: "10+ GB",
+      folder: "diffusion_models",
+      filename: "wan22RemixT2VI2V_i2vHighnoiseV08_Q4_K_M.gguf",
+      url: "https://huggingface.co/BigDannyPt/Wan-2.2-Remix-GGUF/resolve/main/I2V/v0.8/High/wan22RemixT2VI2V_i2vHighnoiseV08_Q4_K_M.gguf",
+      tag: "NSFW / Low-VRAM GGUF / High-Noise",
+      description: "GGUF Q4_K_M quantization of Wan 2.2 Remix NSFW High-Noise for 10-16 GB VRAM GPUs. Requires ComfyUI-GGUF node."
+    },
+    {
+      id: "wan22-remix-nsfw-low-gguf-q4",
+      name: "Wan 2.2 Remix NSFW Low-Noise (GGUF Q4_K_M)",
+      size: "9.0 GB",
+      vram: "10+ GB",
+      folder: "diffusion_models",
+      filename: "wan22RemixT2VI2V_i2vLownoiseV08_Q4_K_M.gguf",
+      url: "https://huggingface.co/BigDannyPt/Wan-2.2-Remix-GGUF/resolve/main/I2V/v0.8/Low/wan22RemixT2VI2V_i2vLownoiseV08_Q4_K_M.gguf",
+      tag: "NSFW / Low-VRAM GGUF / Low-Noise",
+      description: "GGUF Q4_K_M quantization of Wan 2.2 Remix NSFW Low-Noise companion model. Requires ComfyUI-GGUF node."
+    },
+    {
+      id: "wan22-vace-nsfw-high-gguf-q4",
+      name: "Wan 2.2 VACE A14B NSFW Merge High (GGUF Q4_K_M)",
+      size: "10.8 GB",
+      vram: "12+ GB",
+      folder: "diffusion_models",
+      filename: "Wan2.2-VACE-Fun-A14B-NSFW_Merge-Q4_K_M-high.gguf",
+      url: "https://huggingface.co/PineAmbassador/Wan2.2-VACE-Fun-A14B-NSFW_Merge/resolve/main/high_noise/Wan2.2-VACE-Fun-A14B-NSFW_Merge-Q4_K_M-high.gguf",
+      tag: "NSFW / VACE GGUF",
+      description: "Wan 2.2 VACE Fun A14B NSFW Merge (Q4_K_M high-noise GGUF). Requires ComfyUI-GGUF node."
+    },
+    {
+      id: "wan21-nsfw-lora-14b",
+      name: "NSFW Wan 2.1 14B LoRA (e15)",
+      size: "1.2 GB",
+      vram: "8+ GB",
+      folder: "loras",
+      filename: "nsfw_lora_wan_14b_e15.safetensors",
+      url: "https://huggingface.co/NSFW-API/NSFW_Wan_14b/resolve/main/nsfw_lora_wan_14b_e15.safetensors",
+      tag: "NSFW LoRA / Wan 2.1",
+      description: "Popular NSFW LoRA for Wan 2.1 14B. Select it in Video Studio's LoRA dropdown alongside a Wan diffusion model."
+    },
+    {
+      id: "wan22-i2v-general-nsfw-lora-h",
+      name: "Wan 2.2 I2V General NSFW LoRA (High-Noise)",
+      size: "585 MB",
+      vram: "8+ GB",
+      folder: "loras",
+      filename: "NSFW-22-H-e8.safetensors",
+      url: "https://huggingface.co/lopi999/Wan2.2-I2V_General-NSFW-LoRA/resolve/main/NSFW-22-H-e8.safetensors",
+      tag: "NSFW LoRA / Wan 2.2 High",
+      description: "General NSFW LoRA (High-Noise) for Wan 2.2 I2V workflows. Selectable in Video Studio's LoRA dropdown."
+    },
+    {
+      id: "wan22-i2v-general-nsfw-lora-l",
+      name: "Wan 2.2 I2V General NSFW LoRA (Low-Noise)",
+      size: "585 MB",
+      vram: "8+ GB",
+      folder: "loras",
+      filename: "NSFW-22-L-e8.safetensors",
+      url: "https://huggingface.co/lopi999/Wan2.2-I2V_General-NSFW-LoRA/resolve/main/NSFW-22-L-e8.safetensors",
+      tag: "NSFW LoRA / Wan 2.2 Low",
+      description: "General NSFW LoRA (Low-Noise) companion for Wan 2.2 I2V workflows. Selectable in Video Studio's LoRA dropdown."
     }
   ]
 };

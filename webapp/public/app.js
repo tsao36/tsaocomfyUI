@@ -272,6 +272,7 @@ function populateModelDropdowns() {
   fill("#img-checkpoint", imageCkpts, "No image checkpoints — download DreamShaper or another image model");
   fill("#img-lora", loras, "None", true);
   fill("#img-vae", vaes, "Baked-in VAE", true);
+  fill("#vid-lora", loras, "None", true);
 
   // Video model list depends on engine
   updateVideoModelSelects(ckpts, diffs, clips, vaes);
@@ -288,6 +289,7 @@ function updateVideoModelSelects(
   const isSvd = engine === "svd";
 
   $("#vid-wan-extras").classList.toggle("hidden", isSvd);
+  $("#vid-lora-extras").classList.toggle("hidden", !isWan);
   $("#vid-svd-extras").classList.toggle("hidden", !isSvd);
   $("#vid-prompt-wrap").classList.toggle("hidden", isSvd);
   $("#vid-neg-wrap").classList.toggle("hidden", isSvd);
@@ -485,6 +487,8 @@ $("#btn-gen-video").addEventListener("click", async () => {
       model: $("#vid-model").value,
       textEncoder: $("#vid-clip").value,
       vae: $("#vid-vae").value,
+      lora: $("#vid-lora").value,
+      loraStrength: Number($("#vid-lora-strength").value || 0.8),
       prompt: $("#vid-prompt").value.trim(),
       negativePrompt: $("#vid-neg").value.trim(),
       width: Number($("#vid-width").value),
