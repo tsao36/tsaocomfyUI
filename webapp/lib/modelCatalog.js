@@ -39,14 +39,6 @@ export const MODEL_CATALOG = {
       vram: "6 GB",
       tag: "Uncensored / Reasoning",
       description: "Uncensored reasoning model with step-by-step chain-of-thought."
-    },
-    {
-      id: "huihui_ai/gemma3-abliterated:12b",
-      name: "Gemma 3 12B Abliterated",
-      size: "8.1 GB",
-      vram: "8+ GB",
-      tag: "Uncensored / High Quality",
-      description: "High-capability 12B abliterated model (uses partial CPU offload on 8GB VRAM)."
     }
   ],
   image: [
