@@ -1,3 +1,42 @@
+import {
+  filterImageLoras,
+  filterImageVaes,
+  filterVideoLoras,
+  filterVideoVaes,
+  filterVideoTextEncoders,
+  resolveImageSelection,
+  resolveVideoSelection
+} from "./modelPairing.js";
+import {
+  getVideoFrameRule,
+  snapFramesForEngine,
+  durationToFrames,
+  framesToDuration,
+  formatVideoDurationSummary,
+  canResumeVideoJob
+} from "./videoControls.js";
+
+const LAST_VIDEO_JOB_KEY = "studio_last_video_job";
+
+function loadSavedVideoJob() {
+  try {
+    const raw = localStorage.getItem(LAST_VIDEO_JOB_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveLastVideoJob(job) {
+  state.lastVideoJob = job ? { ...job } : null;
+  try {
+    if (job) localStorage.setItem(LAST_VIDEO_JOB_KEY, JSON.stringify(job));
+    else localStorage.removeItem(LAST_VIDEO_JOB_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 const state = {
   system: null,
   catalog: null,
@@ -9,8 +48,15 @@ const state = {
   imgMode: "txt2img",
   uploadedImgFile: "",
   uploadedVidFile: "",
+  uploadedLsVideoFile: "",
+  uploadedLsAudioFile: "",
   chatHistory: [],
-  activeLightboxItem: null
+  activeLightboxItem: null,
+  activePrompts: { image: null, video: null, lipsync: null },
+  activeProgress: { image: null, video: null, lipsync: null },
+  lastVideoJob: loadSavedVideoJob(),
+  pollingPrompts: new Set(),
+  promptTerminal: new Map()
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -40,6 +86,7 @@ const TAB_TITLES = {
   dashboard: "Dashboard & Engine",
   image: "Image Studio",
   video: "Video Studio",
+  lipsync: "Lip Sync Studio",
   chat: "Uncensored LLM Chat",
   models: "Model Hub",
   gallery: "Media Gallery",
@@ -51,6 +98,7 @@ function switchTab(tab) {
   $$(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${tab}`));
   $("#page-title").textContent = TAB_TITLES[tab] || "Studio";
   if (tab === "gallery") loadGallery();
+  if (tab === "lipsync") refreshLipSyncGalleryVideos();
   if (tab === "models") { loadLocalModels(); loadDownloads(); }
   if (tab === "comfy") {
     const iframe = $("#comfy-iframe");
@@ -85,6 +133,10 @@ function connectSSE() {
     } else if (job.status === "error") {
       toast(`Download failed (${job.filename}): ${job.error}`, "error");
     }
+  });
+  es.addEventListener("generation_progress", (e) => {
+    const progress = JSON.parse(e.data);
+    handleGenerationProgress(progress);
   });
 }
 
@@ -270,25 +322,105 @@ function populateModelDropdowns() {
   };
 
   fill("#img-checkpoint", imageCkpts, "No image checkpoints — download DreamShaper or another image model");
-  fill("#img-lora", loras, "None", true);
-  fill("#img-vae", vaes, "Baked-in VAE", true);
-  fill("#vid-lora", loras, "None", true);
+  fill("#img-lora", filterImageLoras(loras), "None", true);
+  fill("#img-vae", filterImageVaes(vaes), "Baked-in VAE", true);
+  fill("#vid-lora", filterVideoLoras(loras, $("#vid-engine").value), "None", true);
+  syncImageModelPair("init", imageCkpts, vaes, loras);
 
   // Video model list depends on engine
-  updateVideoModelSelects(ckpts, diffs, clips, vaes);
+  updateVideoModelSelects(ckpts, diffs, clips, vaes, "init", loras);
+}
+
+function syncImageModelPair(
+  changedField = "init",
+  imageCkpts = (state.localModels.checkpoints || []).filter((model) => !model.compatibility || model.compatibility === "image"),
+  vaes = state.localModels.vae || [],
+  loras = state.localModels.loras || []
+) {
+  const ckptEl = $("#img-checkpoint");
+  const vaeEl = $("#img-vae");
+  const loraEl = $("#img-lora");
+  const resolved = resolveImageSelection({
+    checkpoint: ckptEl.value,
+    vae: vaeEl.value,
+    lora: loraEl.value,
+    changedField,
+    checkpoints: imageCkpts,
+    vaes,
+    loras
+  });
+  if (ckptEl.value !== resolved.checkpoint) ckptEl.value = resolved.checkpoint;
+  if (vaeEl.value !== resolved.vae) vaeEl.value = resolved.vae;
+  if (loraEl.value !== resolved.lora) loraEl.value = resolved.lora;
+  if (changedField !== "init" && resolved.changes.length) {
+    toast(`Auto-paired: ${resolved.changes.map((c) => c.reason).join("; ")}`, "info");
+  }
+  if (changedField !== "init" && resolved.warnings.length) {
+    toast(resolved.warnings.join(" "), "error");
+  }
+}
+
+function getVideoModelsForEngine(
+  engine,
+  ckpts = state.localModels.checkpoints || [],
+  diffs = state.localModels.diffusion_models || []
+) {
+  if (engine === "wan21") return diffs;
+  return ckpts.filter((model) => model.compatibility === (engine === "svd" ? "svd" : "ltxv"));
+}
+
+function syncVideoModelPair(
+  changedField = "init",
+  ckpts = state.localModels.checkpoints || [],
+  diffs = state.localModels.diffusion_models || [],
+  clips = state.localModels.text_encoders || [],
+  vaes = state.localModels.vae || [],
+  loras = state.localModels.loras || []
+) {
+  const engine = $("#vid-engine").value;
+  const modelEl = $("#vid-model");
+  const clipEl = $("#vid-clip");
+  const vaeEl = $("#vid-vae");
+  const loraEl = $("#vid-lora");
+  const models = getVideoModelsForEngine(engine, ckpts, diffs);
+  const resolved = resolveVideoSelection({
+    engine,
+    model: modelEl.value,
+    vae: vaeEl.value,
+    textEncoder: clipEl.value,
+    lora: loraEl.value,
+    changedField,
+    models,
+    vaes,
+    clips,
+    loras
+  });
+  if (modelEl.value !== resolved.model) modelEl.value = resolved.model;
+  if (clipEl.value !== resolved.textEncoder) clipEl.value = resolved.textEncoder;
+  if (vaeEl.value !== resolved.vae) vaeEl.value = resolved.vae;
+  if (loraEl.value !== resolved.lora) loraEl.value = resolved.lora;
+  if (changedField !== "init" && resolved.changes.length) {
+    toast(`Auto-paired: ${resolved.changes.map((c) => c.reason).join("; ")}`, "info");
+  }
+  if (changedField !== "init" && resolved.warnings.length) {
+    toast(resolved.warnings.join(" "), "error");
+  }
 }
 
 function updateVideoModelSelects(
   ckpts = state.localModels.checkpoints || [],
   diffs = state.localModels.diffusion_models || [],
   clips = state.localModels.text_encoders || [],
-  vaes = state.localModels.vae || []
+  vaes = state.localModels.vae || [],
+  changedField = "engine",
+  loras = state.localModels.loras || []
 ) {
   const engine = $("#vid-engine").value;
   const isWan = engine === "wan21";
   const isSvd = engine === "svd";
 
   $("#vid-wan-extras").classList.toggle("hidden", isSvd);
+  $("#vid-vae").closest("label")?.classList.toggle("hidden", !isWan);
   $("#vid-lora-extras").classList.toggle("hidden", !isWan);
   $("#vid-svd-extras").classList.toggle("hidden", !isSvd);
   $("#vid-prompt-wrap").classList.toggle("hidden", isSvd);
@@ -296,24 +428,109 @@ function updateVideoModelSelects(
 
   const modelEl = $("#vid-model");
   const previous = modelEl.value;
-  const list = isWan
-    ? diffs
-    : ckpts.filter((model) => model.compatibility === (isSvd ? "svd" : "ltxv"));
+  const list = getVideoModelsForEngine(engine, ckpts, diffs);
   modelEl.innerHTML = list.length
     ? list.map((m) => `<option value="${m.name}">${m.name} (${m.sizeGB} GB)</option>`).join("")
     : `<option value="">No ${isWan ? "Wan diffusion models" : isSvd ? "SVD" : "LTX"} found — download in Model Hub</option>`;
   if (previous && list.some((model) => model.name === previous)) modelEl.value = previous;
 
-  $("#vid-clip").innerHTML = clips.length
-    ? clips.map((m) => `<option value="${m.name}">${m.name} (${m.sizeGB} GB)</option>`).join("")
-    : `<option value="">Download UMT5-XXL FP8 in Model Hub</option>`;
+  const clipEl = $("#vid-clip");
+  const prevClip = clipEl.value;
+  const filteredClips = filterVideoTextEncoders(clips, engine);
+  clipEl.innerHTML = filteredClips.length
+    ? filteredClips.map((m) => `<option value="${m.name}">${m.name} (${m.sizeGB} GB)</option>`).join("")
+    : `<option value="">Download ${isWan ? "UMT5-XXL FP8" : "T5-XXL FP8"} in Model Hub</option>`;
+  if (prevClip && filteredClips.some((m) => m.name === prevClip)) clipEl.value = prevClip;
 
-  $("#vid-vae").innerHTML = vaes.length
-    ? vaes.map((m) => `<option value="${m.name}">${m.name} (${m.sizeGB} GB)</option>`).join("")
+  const vaeEl = $("#vid-vae");
+  const prevVae = vaeEl.value;
+  const filteredVaes = filterVideoVaes(vaes, engine);
+  vaeEl.innerHTML = filteredVaes.length
+    ? filteredVaes.map((m) => `<option value="${m.name}">${m.name} (${m.sizeGB} GB)</option>`).join("")
     : `<option value="">Download Wan 2.1 VAE in Model Hub</option>`;
+  if (prevVae && filteredVaes.some((m) => m.name === prevVae)) {
+    vaeEl.value = prevVae;
+  }
+
+  const loraEl = $("#vid-lora");
+  const prevLora = loraEl.value;
+  const filteredLoras = filterVideoLoras(loras, engine);
+  loraEl.innerHTML =
+    `<option value="">None</option>` +
+    filteredLoras.map((m) => `<option value="${m.name}">${m.name} (${m.sizeGB} GB)</option>`).join("");
+  if (prevLora && filteredLoras.some((m) => m.name === prevLora)) {
+    loraEl.value = prevLora;
+  }
+
+  syncVideoModelPair(changedField, ckpts, diffs, clips, vaes, loras);
 }
 
-$("#vid-engine").addEventListener("change", () => updateVideoModelSelects());
+$("#vid-engine").addEventListener("change", () => {
+  updateVideoModelSelects(undefined, undefined, undefined, undefined, "engine");
+  syncVideoDurationUI("engine");
+});
+$("#vid-model").addEventListener("change", () => syncVideoModelPair("model"));
+$("#vid-vae").addEventListener("change", () => syncVideoModelPair("vae"));
+$("#vid-clip").addEventListener("change", () => syncVideoModelPair("textEncoder"));
+$("#vid-lora").addEventListener("change", () => syncVideoModelPair("lora"));
+$("#img-checkpoint").addEventListener("change", () => syncImageModelPair("checkpoint"));
+$("#img-vae").addEventListener("change", () => syncImageModelPair("vae"));
+$("#img-lora").addEventListener("change", () => syncImageModelPair("lora"));
+
+function syncVideoDurationUI(source = "init") {
+  const engine = $("#vid-engine")?.value || "wan21";
+  const framesEl = $("#vid-frames");
+  const fpsEl = $("#vid-fps");
+  const durEl = $("#vid-duration");
+  const summaryEl = $("#vid-duration-summary");
+  if (!framesEl || !fpsEl || !durEl) return;
+
+  const rule = getVideoFrameRule(engine);
+  framesEl.min = String(rule.min);
+  framesEl.max = String(rule.max);
+  framesEl.step = String(rule.step);
+
+  const fps = Math.max(1, Number(fpsEl.value) || 16);
+  let frames = Number(framesEl.value) || 33;
+
+  if (source === "duration") {
+    const sec = Number(durEl.value);
+    if (Number.isFinite(sec) && sec > 0) {
+      frames = durationToFrames(sec, fps, engine);
+      framesEl.value = String(frames);
+    }
+  } else if (source === "engine") {
+    frames = snapFramesForEngine(frames, engine);
+    framesEl.value = String(frames);
+    durEl.value = String(framesToDuration(frames, fps));
+  } else {
+    durEl.value = String(framesToDuration(frames, fps));
+  }
+
+  if (summaryEl) {
+    summaryEl.textContent = formatVideoDurationSummary(frames, fps, engine);
+  }
+}
+
+$("#vid-duration")?.addEventListener("input", () => syncVideoDurationUI("duration"));
+$("#vid-duration")?.addEventListener("change", () => syncVideoDurationUI("frames"));
+$("#vid-frames")?.addEventListener("input", () => syncVideoDurationUI("frames"));
+$("#vid-frames")?.addEventListener("change", () => {
+  const engine = $("#vid-engine")?.value || "wan21";
+  const snapped = snapFramesForEngine($("#vid-frames").value, engine);
+  $("#vid-frames").value = String(snapped);
+  syncVideoDurationUI("frames");
+});
+$("#vid-fps")?.addEventListener("input", () => syncVideoDurationUI("fps"));
+$$("[data-vid-sec]").forEach((btn) =>
+  btn.addEventListener("click", () => {
+    const sec = Number(btn.dataset.vidSec);
+    if (!Number.isFinite(sec)) return;
+    $("#vid-duration").value = String(sec);
+    syncVideoDurationUI("duration");
+    syncVideoDurationUI("frames");
+  })
+);
 
 // ComfyUI controls
 $("#btn-top-start").addEventListener("click", async () => {
@@ -358,8 +575,49 @@ async function saveConfig() {
   toast("Settings saved", "success");
   loadLocalModels();
 }
+async function copyTextToClipboard(text, successMsg = "Copied to clipboard") {
+  if (!text) return toast("Nothing to copy", "error");
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+    }
+    toast(successMsg, "success");
+  } catch (err) {
+    toast(`Copy failed: ${err.message}`, "error");
+  }
+}
+
+function buildErrorDebugLog(kind) {
+  const p = state.activeProgress[kind];
+  const consoleText = ($("#comfy-console")?.textContent || "").trim();
+  const tailLines = consoleText ? consoleText.split(/\r?\n/).slice(-60).join("\n") : "(console empty)";
+  const parts = [`[${kind.toUpperCase()} STUDIO ERROR]`];
+  if (p?.error) parts.push(`Error: ${p.error}`);
+  if (p?.promptId) parts.push(`Prompt ID: ${p.promptId}`);
+  parts.push("", "--- ComfyUI Console (last 60 lines) ---", tailLines);
+  return parts.join("\n");
+}
+
 $("#btn-save-cfg").addEventListener("click", () => saveConfig().catch((e) => toast(e.message, "error")));
+$("#btn-copy-logs").addEventListener("click", () =>
+  copyTextToClipboard(($("#comfy-console").textContent || "").trim(), "Console log copied")
+);
 $("#btn-clear-logs").addEventListener("click", () => ($("#comfy-console").textContent = ""));
+$("#btn-copy-img-error").addEventListener("click", () =>
+  copyTextToClipboard(buildErrorDebugLog("image"), "Image error log copied")
+);
+$("#btn-copy-vid-error").addEventListener("click", () =>
+  copyTextToClipboard(buildErrorDebugLog("video"), "Video error log copied")
+);
 
 // Image Studio
 $$("[data-img-mode]").forEach((btn) =>
@@ -406,48 +664,304 @@ $("#vid-upload").addEventListener("change", async (e) => {
   }
 });
 
-async function pollPromptOutput(promptId, statusEl, previewBox) {
-  statusEl.textContent = "Generating with ComfyUI...";
-  for (let i = 0; i < 600; i++) {
-    await new Promise((r) => setTimeout(r, 1500));
-    try {
-      const hist = await api(`/api/comfy/history/${promptId}`);
-      const entry = hist[promptId];
-      if (!entry) continue;
-      if (entry.status?.status_str === "error") {
-        statusEl.textContent = "Generation failed";
-        toast("ComfyUI reported a workflow error (check Dashboard Console)", "error");
-        return;
+function getStudioElements(kind) {
+  const prefix = kind === "video" ? "vid" : kind === "lipsync" ? "ls" : "img";
+  return {
+    statusEl: $(`#${prefix}-status`),
+    previewBox: $(`#${prefix}-preview-box`),
+    wrapEl: $(`#${prefix}-progress-wrap`),
+    dotEl: $(`#${prefix}-progress-dot`),
+    labelEl: $(`#${prefix}-progress-label`),
+    pctEl: $(`#${prefix}-progress-pct`),
+    fillEl: $(`#${prefix}-progress-fill`),
+    hintEl: $(`#${prefix}-progress-hint`),
+    elapsedEl: $(`#${prefix}-progress-elapsed`),
+    errorActionsEl: $(`#${prefix}-error-actions`)
+  };
+}
+
+function formatDuration(ms) {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const hrs = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  const mm = String(mins).padStart(2, "0");
+  const ss = String(secs).padStart(2, "0");
+  return hrs > 0 ? `${hrs}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
+function formatEtaText(progress, kind) {
+  const phase = progress.phase || "running";
+  if (phase === "completed") return "Output ready";
+  if (phase === "error") return progress.error || "Check Dashboard Console for details";
+  if (phase === "interrupted") {
+    return kind === "video"
+      ? "Stopped by user — click Resume to re-run with the same settings & seed"
+      : "Stopped by user";
+  }
+  if (phase === "queued") {
+    return progress.queuePosition && progress.queuePosition > 1
+      ? `Waiting in queue (position #${progress.queuePosition})...`
+      : "Waiting for ComfyUI worker...";
+  }
+  if (phase === "decoding") {
+    return kind === "video"
+      ? "Decoding video frames on GPU (may take a minute)..."
+      : "Decoding image on GPU...";
+  }
+  if (phase === "saving") return "Writing output file...";
+  if (phase === "sampling" && progress.step > 0 && progress.maxSteps > 0) {
+    const startMs = progress.samplingStartedAt || progress.startedAt;
+    if (startMs) {
+      const elapsedSec = Math.max(1, (Date.now() - startMs) / 1000);
+      const secPerStep = elapsedSec / progress.step;
+      const remainingSteps = Math.max(0, progress.maxSteps - progress.step);
+      const etaMs = remainingSteps * secPerStep * 1000;
+      const pace = secPerStep >= 10 ? `${Math.round(secPerStep)}s/step` : `${secPerStep.toFixed(1)}s/step`;
+      return remainingSteps > 0
+        ? `Working on GPU · ~${pace} · ~${formatDuration(etaMs)} left`
+        : `Finishing final step (~${pace})...`;
+    }
+    return "Sampling on GPU...";
+  }
+  return kind === "video"
+    ? "Working on GPU — video models take time to load & sample"
+    : "Working on GPU...";
+}
+
+let progressTickTimer = null;
+function ensureProgressTicker() {
+  const hasActive = ["image", "video"].some((k) => {
+    const p = state.activeProgress[k];
+    return p && !["completed", "error", "interrupted"].includes(p.phase);
+  });
+  if (hasActive && !progressTickTimer) {
+    progressTickTimer = setInterval(() => {
+      let stillActive = false;
+      for (const k of ["image", "video"]) {
+        const p = state.activeProgress[k];
+        if (!p || ["completed", "error", "interrupted"].includes(p.phase)) continue;
+        stillActive = true;
+        const { hintEl, elapsedEl } = getStudioElements(k);
+        if (elapsedEl && p.startedAt) {
+          elapsedEl.textContent = `Elapsed ${formatDuration(Date.now() - p.startedAt)}`;
+        }
+        if (hintEl) {
+          hintEl.textContent = formatEtaText(p, k);
+        }
       }
-      const outputs = entry.outputs || {};
-      const media = [];
-      for (const nodeOut of Object.values(outputs)) {
-        for (const key of ["images", "gifs", "videos"]) {
-          if (Array.isArray(nodeOut[key])) {
-            for (const f of nodeOut[key]) {
-              const rel = f.subfolder ? `${f.subfolder}/${f.filename}` : f.filename;
-              media.push({ filename: f.filename, url: `/media/${encodeURIComponent(rel)}` });
+      if (!stillActive && progressTickTimer) {
+        clearInterval(progressTickTimer);
+        progressTickTimer = null;
+      }
+    }, 1000);
+  } else if (!hasActive && progressTickTimer) {
+    clearInterval(progressTickTimer);
+    progressTickTimer = null;
+  }
+}
+
+function renderGenerationProgress(kind, progress) {
+  const { statusEl, wrapEl, dotEl, labelEl, pctEl, fillEl, hintEl, elapsedEl, errorActionsEl } = getStudioElements(kind);
+  if (!wrapEl || !fillEl) return;
+
+  if (!progress) {
+    state.activeProgress[kind] = null;
+    wrapEl.classList.add("hidden");
+    if (errorActionsEl) errorActionsEl.classList.add("hidden");
+    ensureProgressTicker();
+    return;
+  }
+
+  const prev = state.activeProgress[kind];
+  const startedAt =
+    progress.startedAt ||
+    (prev && (!progress.promptId || prev.promptId === progress.promptId) ? prev.startedAt : Date.now());
+  const normalized = { ...progress, startedAt };
+  state.activeProgress[kind] = normalized;
+
+  wrapEl.classList.remove("hidden");
+  const pct = Math.min(100, Math.max(0, Number(normalized.percent || 0)));
+  const phase = normalized.phase || "running";
+  const label = normalized.stageLabel || "Generating...";
+  const isTerminal = ["completed", "error", "interrupted"].includes(phase);
+
+  labelEl.textContent = label;
+  if (phase === "completed") {
+    pctEl.textContent = "100%";
+  } else if (phase === "error") {
+    pctEl.textContent = "Failed";
+  } else if (phase === "interrupted") {
+    pctEl.textContent = "Stopped";
+  } else if (normalized.indeterminate && pct <= 15) {
+    pctEl.textContent = phase === "queued" ? "Queued" : "...";
+  } else {
+    pctEl.textContent = `${pct}%`;
+  }
+
+  fillEl.style.width = `${phase === "completed" ? 100 : pct}%`;
+  fillEl.classList.toggle("indeterminate", !!normalized.indeterminate && !isTerminal);
+  fillEl.classList.toggle("active-pulse", !normalized.indeterminate && !isTerminal);
+  fillEl.classList.toggle("complete", phase === "completed");
+  fillEl.classList.toggle("error", phase === "error");
+  fillEl.classList.toggle("interrupted", phase === "interrupted");
+
+  if (dotEl) {
+    dotEl.classList.toggle("active", !isTerminal);
+    dotEl.classList.toggle("complete", phase === "completed");
+    dotEl.classList.toggle("error", phase === "error");
+    dotEl.classList.toggle("interrupted", phase === "interrupted");
+  }
+  if (hintEl) {
+    hintEl.textContent = formatEtaText(normalized, kind);
+  }
+  if (elapsedEl) {
+    elapsedEl.textContent = `Elapsed ${formatDuration(Date.now() - startedAt)}`;
+  }
+  if (errorActionsEl) {
+    if (kind === "video") {
+      const canResume = canResumeVideoJob(state.lastVideoJob, normalized);
+      const showResume = canResume && (phase === "interrupted" || phase === "error");
+      const showErrorCopy = phase === "error";
+      errorActionsEl.classList.toggle("hidden", !showResume && !showErrorCopy);
+      $("#btn-resume-vid-inline")?.classList.toggle("hidden", !showResume);
+      $("#btn-copy-vid-error")?.classList.toggle("hidden", !showErrorCopy);
+    } else {
+      errorActionsEl.classList.toggle("hidden", phase !== "error");
+    }
+  }
+  if (kind === "video") {
+    updateVideoResumeButtons();
+  }
+
+  if (statusEl) {
+    if (phase === "completed") {
+      // Final output count is set by pollPromptOutput when media renders
+      if (!statusEl.textContent.startsWith("Done")) statusEl.textContent = "Finishing...";
+    } else if (phase === "error") {
+      statusEl.textContent = "Generation failed";
+    } else if (phase === "interrupted") {
+      statusEl.textContent = "Interrupted";
+    } else {
+      statusEl.textContent = label;
+    }
+  }
+
+  ensureProgressTicker();
+}
+
+function handleGenerationProgress(progress) {
+  if (!progress || !progress.promptId) return;
+  let kind = progress.kind === "image" || progress.kind === "video" ? progress.kind : null;
+  if (!kind) {
+    if (state.activePrompts.image === progress.promptId) kind = "image";
+    else if (state.activePrompts.video === progress.promptId) kind = "video";
+  }
+  if (!kind) return;
+
+  if (
+    state.activePrompts[kind] &&
+    state.activePrompts[kind] !== progress.promptId &&
+    !state.promptTerminal.has(state.activePrompts[kind])
+  ) {
+    // Ignore stale events from another prompt while an active one is tracked
+    return;
+  }
+  state.activePrompts[kind] = progress.promptId;
+
+  if (progress.phase === "error" || progress.phase === "interrupted") {
+    state.promptTerminal.set(progress.promptId, progress.phase);
+    if (progress.phase === "error" && progress.error) {
+      toast(`ComfyUI error: ${progress.error}`, "error");
+    }
+  }
+
+  renderGenerationProgress(kind, progress);
+
+  // Resume output polling if this active/completed prompt came from SSE reconnect or page reload
+  if (
+    !["error", "interrupted"].includes(progress.phase) &&
+    !state.pollingPrompts.has(progress.promptId) &&
+    state.promptTerminal.get(progress.promptId) !== "completed"
+  ) {
+    pollPromptOutput(progress.promptId, kind);
+  }
+}
+
+async function pollPromptOutput(promptId, kind) {
+  if (!promptId || state.pollingPrompts.has(promptId)) return;
+  state.pollingPrompts.add(promptId);
+  const { statusEl, previewBox } = getStudioElements(kind);
+  state.activePrompts[kind] = promptId;
+  state.promptTerminal.delete(promptId);
+
+  const maxPolls = kind === "video" || kind === "lipsync" ? 4800 : 1200; // up to 2h for video/lipsync, 30m for image
+  try {
+    for (let i = 0; i < maxPolls; i++) {
+      await new Promise((r) => setTimeout(r, 1500));
+      if (state.activePrompts[kind] !== promptId) return;
+      const terminal = state.promptTerminal.get(promptId);
+      if (terminal === "error" || terminal === "interrupted") return;
+
+      try {
+        const hist = await api(`/api/comfy/history/${promptId}`);
+        const entry = hist[promptId];
+        if (!entry) continue;
+        if (entry.status?.status_str === "error") {
+          state.promptTerminal.set(promptId, "error");
+          renderGenerationProgress(kind, {
+            promptId,
+            kind,
+            phase: "error",
+            percent: 100,
+            stageLabel: "Generation failed",
+            indeterminate: false
+          });
+          statusEl.textContent = "Generation failed";
+          toast("ComfyUI reported a workflow error (check Dashboard Console)", "error");
+          return;
+        }
+        const outputs = entry.outputs || {};
+        const media = [];
+        for (const nodeOut of Object.values(outputs)) {
+          for (const key of ["images", "gifs", "videos"]) {
+            if (Array.isArray(nodeOut[key])) {
+              for (const f of nodeOut[key]) {
+                const rel = f.subfolder ? `${f.subfolder}/${f.filename}` : f.filename;
+                media.push({ filename: f.filename, url: `/media/${encodeURIComponent(rel)}` });
+              }
             }
           }
         }
+        if (media.length) {
+          state.promptTerminal.set(promptId, "completed");
+          renderGenerationProgress(kind, {
+            promptId,
+            kind,
+            phase: "completed",
+            percent: 100,
+            stageLabel: "Completed",
+            indeterminate: false
+          });
+          statusEl.textContent = `Done (${media.length} output${media.length > 1 ? "s" : ""})`;
+          previewBox.innerHTML = media
+            .map((m) =>
+              m.filename.endsWith(".mp4") || m.filename.endsWith(".webm")
+                ? `<video src="${m.url}" controls autoplay loop${kind === "lipsync" ? "" : " muted"}></video>`
+                : `<img src="${m.url}" alt="${m.filename}" />`
+            )
+            .join("");
+          toast("Generation complete!", "success");
+          return;
+        }
+      } catch {
+        // retry
       }
-      if (media.length) {
-        statusEl.textContent = `Done (${media.length} output${media.length > 1 ? "s" : ""})`;
-        previewBox.innerHTML = media
-          .map((m) =>
-            m.filename.endsWith(".mp4") || m.filename.endsWith(".webm")
-              ? `<video src="${m.url}" controls autoplay loop muted></video>`
-              : `<img src="${m.url}" alt="${m.filename}" />`
-          )
-          .join("");
-        toast("Generation complete!", "success");
-        return;
-      }
-    } catch {
-      // retry
     }
+    statusEl.textContent = "Timed out waiting for output";
+  } finally {
+    state.pollingPrompts.delete(promptId);
   }
-  statusEl.textContent = "Timed out waiting for output";
 }
 
 $("#btn-gen-image").addEventListener("click", async () => {
@@ -472,45 +986,270 @@ $("#btn-gen-image").addEventListener("click", async () => {
       inputImage: state.uploadedImgFile,
       denoise: Number($("#img-denoise").value)
     };
+    state.activePrompts.image = null;
+    renderGenerationProgress("image", {
+      phase: "queued",
+      percent: 0,
+      stageLabel: "Submitting to ComfyUI...",
+      indeterminate: true
+    });
     const res = await api("/api/generate/image", { method: "POST", body });
+    if (state.activePrompts.image !== res.prompt_id) {
+      renderGenerationProgress("image", {
+        promptId: res.prompt_id,
+        kind: "image",
+        phase: "queued",
+        percent: 0,
+        stageLabel: "Queued...",
+        indeterminate: true
+      });
+    }
     toast("Queued image generation!", "info");
-    pollPromptOutput(res.prompt_id, $("#img-status"), $("#img-preview-box"));
+    pollPromptOutput(res.prompt_id, "image");
   } catch (err) {
+    renderGenerationProgress("image", null);
     toast(err.message, "error");
   }
 });
+
+function updateVideoResumeButtons() {
+  const btn = $("#btn-resume-vid");
+  if (!btn) return;
+  const enabled = canResumeVideoJob(state.lastVideoJob, state.activeProgress.video);
+  btn.disabled = !enabled;
+  if (state.lastVideoJob) {
+    const dur = formatVideoDurationSummary(
+      state.lastVideoJob.frames,
+      state.lastVideoJob.fps,
+      state.lastVideoJob.engine
+    );
+    btn.title = `Resume last video job (${dur}, seed ${state.lastVideoJob.seed})`;
+  } else {
+    btn.title = "No previous video job to resume yet";
+  }
+}
+
+async function submitVideoJob(body, { isResume = false } = {}) {
+  try {
+    saveLastVideoJob(body);
+    state.activePrompts.video = null;
+    renderGenerationProgress("video", {
+      phase: "queued",
+      percent: 0,
+      stageLabel: isResume ? "Resuming video job..." : "Submitting to ComfyUI...",
+      indeterminate: true
+    });
+    const res = await api("/api/generate/video", { method: "POST", body });
+    if (state.activePrompts.video !== res.prompt_id) {
+      renderGenerationProgress("video", {
+        promptId: res.prompt_id,
+        kind: "video",
+        phase: "queued",
+        percent: 0,
+        stageLabel: isResume ? "Resumed (Queued)..." : "Queued...",
+        indeterminate: true
+      });
+    }
+    toast(isResume ? `Resumed video generation (seed ${body.seed})` : "Queued video generation!", "info");
+    pollPromptOutput(res.prompt_id, "video");
+  } catch (err) {
+    renderGenerationProgress("video", null);
+    updateVideoResumeButtons();
+    toast(err.message, "error");
+  }
+}
 
 $("#btn-gen-video").addEventListener("click", async () => {
+  const engine = $("#vid-engine").value;
+  const snappedFrames = snapFramesForEngine($("#vid-frames").value, engine);
+  $("#vid-frames").value = String(snappedFrames);
+  syncVideoDurationUI("frames");
+  const seedInput = Number($("#vid-seed")?.value ?? -1);
+  const resolvedSeed =
+    Number.isFinite(seedInput) && seedInput >= 0
+      ? Math.floor(seedInput)
+      : Math.floor(Math.random() * 2147483647);
+
+  const body = {
+    engine,
+    model: $("#vid-model").value,
+    textEncoder: $("#vid-clip").value,
+    vae: $("#vid-vae").value,
+    lora: $("#vid-lora").value,
+    loraStrength: Number($("#vid-lora-strength").value || 0.8),
+    prompt: $("#vid-prompt").value.trim(),
+    negativePrompt: $("#vid-neg").value.trim(),
+    width: Number($("#vid-width").value),
+    height: Number($("#vid-height").value),
+    frames: snappedFrames,
+    fps: Number($("#vid-fps").value),
+    steps: Number($("#vid-steps").value),
+    cfg: Number($("#vid-cfg").value),
+    seed: resolvedSeed,
+    inputImage: state.uploadedVidFile,
+    motionBucketId: Number($("#vid-motion").value)
+  };
+  await submitVideoJob(body, { isResume: false });
+});
+
+async function resumeLastVideoJob() {
+  if (!canResumeVideoJob(state.lastVideoJob, state.activeProgress.video)) {
+    return toast("No stopped or previous video job available to resume.", "error");
+  }
+  await submitVideoJob(state.lastVideoJob, { isResume: true });
+}
+
+$("#btn-resume-vid")?.addEventListener("click", resumeLastVideoJob);
+$("#btn-resume-vid-inline")?.addEventListener("click", resumeLastVideoJob);
+
+const interruptComfy = (kind) =>
+  api("/api/comfy/interrupt", { method: "POST" })
+    .then(() => {
+      if (state.activePrompts[kind]) {
+        state.promptTerminal.set(state.activePrompts[kind], "interrupted");
+        renderGenerationProgress(kind, {
+          promptId: state.activePrompts[kind],
+          kind,
+          phase: "interrupted",
+          percent: 100,
+          stageLabel: "Interrupted",
+          indeterminate: false
+        });
+      }
+      toast("Interrupted", "info");
+    })
+    .catch((err) => toast(err.message, "error"));
+$("#btn-interrupt-img").addEventListener("click", () => interruptComfy("image"));
+$("#btn-interrupt-vid").addEventListener("click", () => interruptComfy("video"));
+$("#btn-interrupt-ls").addEventListener("click", () => interruptComfy("lipsync"));
+
+// Lip Sync Studio helpers
+async function uploadMediaFile(fileInput) {
+  const file = fileInput.files?.[0];
+  if (!file) return "";
+  const dataUrl = await new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result);
+    r.onerror = reject;
+    r.readAsDataURL(file);
+  });
+  const res = await api("/api/comfy/upload-media", {
+    method: "POST",
+    body: { dataUrl, filename: file.name }
+  });
+  return res.filename;
+}
+
+async function refreshLipSyncGalleryVideos() {
   try {
-    const body = {
-      engine: $("#vid-engine").value,
-      model: $("#vid-model").value,
-      textEncoder: $("#vid-clip").value,
-      vae: $("#vid-vae").value,
-      lora: $("#vid-lora").value,
-      loraStrength: Number($("#vid-lora-strength").value || 0.8),
-      prompt: $("#vid-prompt").value.trim(),
-      negativePrompt: $("#vid-neg").value.trim(),
-      width: Number($("#vid-width").value),
-      height: Number($("#vid-height").value),
-      frames: Number($("#vid-frames").value),
-      fps: Number($("#vid-fps").value),
-      steps: Number($("#vid-steps").value),
-      cfg: Number($("#vid-cfg").value),
-      inputImage: state.uploadedVidFile,
-      motionBucketId: Number($("#vid-motion").value)
-    };
-    const res = await api("/api/generate/video", { method: "POST", body });
-    toast("Queued video generation!", "info");
-    pollPromptOutput(res.prompt_id, $("#vid-status"), $("#vid-preview-box"));
+    const res = await api("/api/gallery");
+    const videos = (res.items || []).filter((it) => it.type === "video");
+    const sel = $("#ls-gallery-video");
+    if (!sel) return;
+    const prev = sel.value;
+    sel.innerHTML = `<option value="">-- Or upload a video file below --</option>` +
+      videos.map((v) => `<option value="${v.relPath}">${v.filename}</option>`).join("");
+    if (prev && videos.some((v) => v.relPath === prev)) sel.value = prev;
+  } catch {
+    // ignore
+  }
+}
+
+$("#btn-ls-refresh-gallery")?.addEventListener("click", refreshLipSyncGalleryVideos);
+
+$("#ls-engine")?.addEventListener("change", (e) => {
+  const isMuse = e.target.value === "musetalk";
+  $("#ls-latentsync-opts").classList.toggle("hidden", isMuse);
+  $("#ls-musetalk-opts").classList.toggle("hidden", !isMuse);
+});
+
+$("#ls-video-upload")?.addEventListener("change", async (e) => {
+  try {
+    toast("Uploading video...", "info");
+    state.uploadedLsVideoFile = await uploadMediaFile(e.target);
+    if (state.uploadedLsVideoFile) {
+      $("#ls-gallery-video").value = "";
+      toast(`Video ready: ${state.uploadedLsVideoFile}`, "success");
+    }
   } catch (err) {
     toast(err.message, "error");
   }
 });
 
-const interruptComfy = () => api("/api/comfy/interrupt", { method: "POST" }).then(() => toast("Interrupted", "info"));
-$("#btn-interrupt-img").addEventListener("click", interruptComfy);
-$("#btn-interrupt-vid").addEventListener("click", interruptComfy);
+$("#ls-audio-upload")?.addEventListener("change", async (e) => {
+  try {
+    toast("Uploading audio...", "info");
+    state.uploadedLsAudioFile = await uploadMediaFile(e.target);
+    if (state.uploadedLsAudioFile) {
+      toast(`Audio ready: ${state.uploadedLsAudioFile}`, "success");
+    }
+  } catch (err) {
+    toast(err.message, "error");
+  }
+});
+
+$("#btn-copy-ls-error")?.addEventListener("click", () =>
+  copyTextToClipboard(buildErrorDebugLog("lipsync"), "Lip Sync error log copied")
+);
+
+$("#btn-gen-lipsync")?.addEventListener("click", async () => {
+  try {
+    let inputVideo = state.uploadedLsVideoFile;
+    const galleryRelPath = $("#ls-gallery-video").value;
+    if (galleryRelPath) {
+      toast("Preparing gallery video...", "info");
+      const prep = await api("/api/comfy/upload-media", {
+        method: "POST",
+        body: { galleryRelPath }
+      });
+      inputVideo = prep.filename;
+    }
+    if (!inputVideo) {
+      return toast("Select a Gallery video or upload a video file first.", "error");
+    }
+    if (!state.uploadedLsAudioFile) {
+      return toast("Upload a voice/audio file (.wav, .mp3, etc.) first.", "error");
+    }
+
+    const seedInput = Number($("#ls-seed").value);
+    const body = {
+      engine: $("#ls-engine").value,
+      inputVideo,
+      inputAudio: state.uploadedLsAudioFile,
+      lipsExpression: Number($("#ls-expression").value || 1.5),
+      inferenceSteps: Number($("#ls-steps").value || 20),
+      seed: seedInput < 0 ? Math.floor(Math.random() * 2147483647) : seedInput,
+      lengthMode: $("#ls-length-mode").value,
+      fps: Number($("#ls-fps").value || 25),
+      batchSize: Number($("#ls-batch").value || 8),
+      bboxShift: Number($("#ls-bbox-shift").value || 0)
+    };
+
+    state.activePrompts.lipsync = null;
+    renderGenerationProgress("lipsync", {
+      phase: "queued",
+      percent: 0,
+      stageLabel: "Submitting lip-sync workflow...",
+      indeterminate: true
+    });
+    const res = await api("/api/generate/lipsync", { method: "POST", body });
+    if (state.activePrompts.lipsync !== res.prompt_id) {
+      renderGenerationProgress("lipsync", {
+        promptId: res.prompt_id,
+        kind: "lipsync",
+        phase: "queued",
+        percent: 0,
+        stageLabel: "Queued...",
+        indeterminate: true
+      });
+    }
+    toast("Queued lip-sync generation!", "info");
+    pollPromptOutput(res.prompt_id, "lipsync");
+  } catch (err) {
+    renderGenerationProgress("lipsync", null);
+    toast(err.message, "error");
+  }
+});
 
 // Uncensored LLM Prompt Enhancer
 async function enhancePrompt(target, promptSel, negSel, btn) {
@@ -966,6 +1705,8 @@ $("#lightbox-del").addEventListener("click", async () => {
 
 // Boot
 async function init() {
+  syncVideoDurationUI("init");
+  updateVideoResumeButtons();
   connectSSE();
   const logsData = await api("/api/comfy/logs").catch(() => ({ logs: [] }));
   for (const l of logsData.logs || []) appendLog(l);

@@ -162,3 +162,28 @@ test("buildVideoWorkflow wires optional Video LoRA into Wan graph", () => {
   });
   assert.deepEqual(workflow["7"].inputs.model, ["11", 0]);
 });
+
+test("buildVideoWorkflow switches to GGUF loaders for .gguf Wan models", () => {
+  const workflow = buildVideoWorkflow({
+    engine: "wan21",
+    model: "wan22RemixT2VI2V_i2vHighnoiseV08_Q4_K_M.gguf",
+    textEncoder: "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+    vae: "wan_2.1_vae.safetensors"
+  });
+
+  assert.deepEqual(workflow["1"], {
+    class_type: "UnetLoaderGGUF",
+    inputs: {
+      unet_name: "wan22RemixT2VI2V_i2vHighnoiseV08_Q4_K_M.gguf"
+    }
+  });
+  assert.equal(workflow["2"].class_type, "CLIPLoader");
+
+  const ggufClipWorkflow = buildVideoWorkflow({
+    engine: "wan21",
+    model: "wan22.gguf",
+    textEncoder: "umt5-Q4_K_M.GGUF",
+    vae: "wan_2.1_vae.safetensors"
+  });
+  assert.equal(ggufClipWorkflow["2"].class_type, "CLIPLoaderGGUF");
+});

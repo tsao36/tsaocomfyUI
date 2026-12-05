@@ -1,13 +1,19 @@
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { ComfyManager } from "./lib/comfyManager.js";
 import { ModelDownloader } from "./lib/downloader.js";
 import { OllamaClient } from "./lib/ollamaClient.js";
 import { MODEL_CATALOG } from "./lib/modelCatalog.js";
 import { getDiskUsage, getGpuInfo, scanLocalModels, classifyCheckpoint, MODEL_FOLDERS } from "./lib/systemInfo.js";
-import { buildImageWorkflow, buildVideoWorkflow } from "./lib/workflowBuilder.js";
+import { buildImageWorkflow, buildVideoWorkflow, buildLipSyncWorkflow } from "./lib/workflowBuilder.js";
+import { ComfyProgressTracker } from "./lib/comfyProgress.js";
+import { validateImagePairing, validateVideoPairing } from "./public/modelPairing.js";
+
+const execFileAsync = promisify(execFile);
 
 const existingNoProxy = process.env.NO_PROXY || process.env.no_proxy || "";
 const loopbackNoProxy = "127.0.0.1,localhost";
@@ -23,6 +29,10 @@ const DOWNLOADS_STATE_PATH = path.join(__dirname, "data", "downloads.json");
 const PORT = Number(process.env.PORT || 3000);
 
 const comfy = new ComfyManager({ comfyDir: COMFY_DIR, configPath: CONFIG_PATH });
+const comfyProgress = new ComfyProgressTracker({
+  getBaseUrl: () => comfy.baseUrl,
+  clientId: "amd-comfyui-studio"
+});
 const downloader = new ModelDownloader({ stateFile: DOWNLOADS_STATE_PATH });
 const ollama = new OllamaClient();
 
@@ -39,8 +49,29 @@ function broadcastSSE(event, data) {
   }
 }
 
+async function syncComfyQueue() {
+  try {
+    const health = await comfy.checkHealth();
+    if (!health.alive) return;
+    await comfyProgress.ensureConnected();
+    const res = await fetch(`${comfy.baseUrl}/queue`, { signal: AbortSignal.timeout(2000) });
+    if (res.ok) {
+      const queueData = await res.json();
+      comfyProgress.syncFromQueue(queueData);
+    }
+  } catch {
+    // ignore transient queue sync errors
+  }
+}
+
 comfy.on("log", (entry) => broadcastSSE("comfy_log", entry));
-comfy.on("status", (state) => broadcastSSE("comfy_status", state));
+comfy.on("status", (state) => {
+  broadcastSSE("comfy_status", state);
+  if (state.status === "running") {
+    syncComfyQueue();
+  }
+});
+comfyProgress.on("progress", (progress) => broadcastSSE("generation_progress", progress));
 downloader.on("progress", (job) => broadcastSSE("download_progress", job));
 
 const MIME = {
@@ -137,12 +168,13 @@ function listGalleryFiles() {
   return items;
 }
 
-async function submitToComfy(workflow) {
+async function submitToComfy(workflow, kind = "unknown") {
   const health = await comfy.checkHealth();
   if (!health.alive) {
     throw new Error("ComfyUI is not running. Start ComfyUI from the Dashboard first.");
   }
-  const clientId = "amd-comfyui-studio";
+  await comfyProgress.ensureConnected();
+  const clientId = comfyProgress.clientId;
   const res = await fetch(`${comfy.baseUrl}/prompt`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -152,6 +184,9 @@ async function submitToComfy(workflow) {
   if (!res.ok || data.error) {
     const errMsg = data.error?.message || data.node_errors ? JSON.stringify(data) : `ComfyUI HTTP ${res.status}`;
     throw new Error(errMsg);
+  }
+  if (data.prompt_id) {
+    comfyProgress.registerPrompt(data.prompt_id, { kind, workflow });
   }
   return data;
 }
@@ -218,6 +253,12 @@ const server = http.createServer(async (req, res) => {
         Connection: "keep-alive"
       });
       res.write(`event: comfy_status\ndata: ${JSON.stringify(comfy.getState())}\n\n`);
+      if (comfyProgress.getActiveStates().length === 0) {
+        await syncComfyQueue();
+      }
+      for (const active of comfyProgress.getActiveStates()) {
+        res.write(`event: generation_progress\ndata: ${JSON.stringify(active)}\n\n`);
+      }
       sseClients.add(res);
       req.on("close", () => sseClients.delete(res));
       return;
@@ -305,6 +346,63 @@ const server = http.createServer(async (req, res) => {
       fs.writeFileSync(path.join(inputDir, safeName), buf);
       return sendJson(res, 200, { filename: safeName });
     }
+    if (req.method === "POST" && pathname === "/api/comfy/upload-media") {
+      const body = await readJsonBody(req, 200 * 1024 * 1024);
+      const inputDir = path.join(COMFY_DIR, "input");
+      fs.mkdirSync(inputDir, { recursive: true });
+
+      if (body.galleryRelPath) {
+        const outDir = path.join(COMFY_DIR, "output");
+        const srcPath = path.resolve(outDir, body.galleryRelPath);
+        if (!srcPath.startsWith(outDir) || !fs.existsSync(srcPath)) {
+          return sendJson(res, 404, { error: "Selected gallery video not found" });
+        }
+        const ext = path.extname(srcPath).toLowerCase();
+        const base = path.basename(srcPath, ext).replace(/[^a-zA-Z0-9._-]/g, "_");
+        if (ext === ".webp" || ext === ".gif") {
+          const mp4Name = `studio_in_${base}_${Date.now()}.mp4`;
+          const dstPath = path.join(inputDir, mp4Name);
+          await execFileAsync("ffmpeg", [
+            "-y",
+            "-i", srcPath,
+            "-movflags", "faststart",
+            "-pix_fmt", "yuv420p",
+            "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+            dstPath
+          ]);
+          return sendJson(res, 200, { filename: mp4Name });
+        }
+        const safeName = `studio_in_${base}_${Date.now()}${ext}`;
+        fs.copyFileSync(srcPath, path.join(inputDir, safeName));
+        return sendJson(res, 200, { filename: safeName });
+      }
+
+      const { dataUrl, filename = `upload_${Date.now()}.bin` } = body;
+      if (!dataUrl || !dataUrl.includes(",")) {
+        return sendJson(res, 400, { error: "Invalid media dataUrl" });
+      }
+      const base64 = dataUrl.split(",")[1];
+      const buf = Buffer.from(base64, "base64");
+      const safeName = `${Date.now()}_${filename.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
+      const dstPath = path.join(inputDir, safeName);
+      fs.writeFileSync(dstPath, buf);
+
+      const ext = path.extname(safeName).toLowerCase();
+      if (ext === ".webp" || ext === ".gif") {
+        const mp4Name = `${path.basename(safeName, ext)}.mp4`;
+        const mp4Path = path.join(inputDir, mp4Name);
+        await execFileAsync("ffmpeg", [
+          "-y",
+          "-i", dstPath,
+          "-movflags", "faststart",
+          "-pix_fmt", "yuv420p",
+          "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+          mp4Path
+        ]);
+        return sendJson(res, 200, { filename: mp4Name });
+      }
+      return sendJson(res, 200, { filename: safeName });
+    }
 
     // Generation endpoints
     if (req.method === "POST" && pathname === "/api/generate/image") {
@@ -318,8 +416,12 @@ const server = http.createServer(async (req, res) => {
           error: `“${body.checkpoint}” is a ${compatibility.toUpperCase()} video model and cannot be used for text-to-image. Select an image checkpoint such as DreamShaper.`
         });
       }
+      const pairingError = validateImagePairing(body);
+      if (pairingError) {
+        return sendJson(res, 400, { error: pairingError });
+      }
       const workflow = buildImageWorkflow(body);
-      const submitted = await submitToComfy(workflow);
+      const submitted = await submitToComfy(workflow, "image");
       return sendJson(res, 200, { ...submitted, workflow });
     }
 
@@ -328,8 +430,25 @@ const server = http.createServer(async (req, res) => {
       if (!body.model) {
         return sendJson(res, 400, { error: "Please select a video model first (download Wan 2.1, LTX-Video, or SVD in Model Hub)." });
       }
+      const pairingError = validateVideoPairing(body);
+      if (pairingError) {
+        return sendJson(res, 400, { error: pairingError });
+      }
       const workflow = buildVideoWorkflow(body);
-      const submitted = await submitToComfy(workflow);
+      const submitted = await submitToComfy(workflow, "video");
+      return sendJson(res, 200, { ...submitted, workflow });
+    }
+
+    if (req.method === "POST" && pathname === "/api/generate/lipsync") {
+      const body = await readJsonBody(req);
+      if (!body.inputVideo) {
+        return sendJson(res, 400, { error: "Please upload a video or select one from your Gallery first." });
+      }
+      if (!body.inputAudio) {
+        return sendJson(res, 400, { error: "Please upload an audio file (.wav, .mp3, .m4a, etc.) first." });
+      }
+      const workflow = buildLipSyncWorkflow(body);
+      const submitted = await submitToComfy(workflow, "lipsync");
       return sendJson(res, 200, { ...submitted, workflow });
     }
 
@@ -446,4 +565,5 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, "127.0.0.1", () => {
   console.log(`ComfyUI Studio WebApp running at http://127.0.0.1:${PORT}`);
+  syncComfyQueue();
 });

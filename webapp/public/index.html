@@ -28,6 +28,9 @@
         <button class="nav-btn" data-tab="video">
           <span class="nav-icon">🎬</span> Video Studio
         </button>
+        <button class="nav-btn" data-tab="lipsync">
+          <span class="nav-icon">🎤</span> Lip Sync
+        </button>
         <button class="nav-btn" data-tab="chat">
           <span class="nav-icon">🧠</span> Uncensored LLM
         </button>
@@ -153,7 +156,10 @@
         <div class="card mt-16">
           <div class="row between center">
             <h3>ComfyUI Live Console</h3>
-            <button id="btn-clear-logs" class="btn btn-ghost btn-sm">Clear</button>
+            <div class="row gap-8">
+              <button id="btn-copy-logs" class="btn btn-ghost btn-sm">Copy Log</button>
+              <button id="btn-clear-logs" class="btn btn-ghost btn-sm">Clear</button>
+            </div>
           </div>
           <pre id="comfy-console" class="console"></pre>
         </div>
@@ -279,6 +285,25 @@
               <h3>Preview</h3>
               <span id="img-status" class="muted">Idle</span>
             </div>
+            <div id="img-progress-wrap" class="gen-progress hidden" aria-live="polite">
+              <div class="row between center gen-progress-meta">
+                <span class="row center gap-8">
+                  <span id="img-progress-dot" class="gen-live-dot"></span>
+                  <span id="img-progress-label" class="gen-progress-label">Queued...</span>
+                </span>
+                <span id="img-progress-pct" class="gen-progress-pct">0%</span>
+              </div>
+              <div class="progress-track gen-progress-track">
+                <div id="img-progress-fill" class="progress-fill" style="width: 0%"></div>
+              </div>
+              <div class="row between center gen-progress-sub">
+                <span id="img-progress-hint" class="gen-progress-hint">Waiting for ComfyUI...</span>
+                <span id="img-progress-elapsed" class="gen-progress-elapsed">Elapsed 00:00</span>
+              </div>
+              <div id="img-error-actions" class="row end mt-8 hidden">
+                <button id="btn-copy-img-error" class="btn btn-ghost btn-sm" type="button">Copy Error Log</button>
+              </div>
+            </div>
             <div id="img-preview-box" class="preview-canvas mt-12">
               <div class="empty-state">Generated images will appear here.<br/>Make sure ComfyUI is running and you have a checkpoint downloaded in Model Hub.</div>
             </div>
@@ -362,12 +387,26 @@
                   <input id="vid-height" type="number" value="384" step="16" />
                 </label>
                 <label class="field">
-                  <span>Frames</span>
-                  <input id="vid-frames" type="number" value="33" min="9" max="121" />
+                  <span>Duration (sec)</span>
+                  <input id="vid-duration" type="number" value="2.06" step="0.5" min="0.5" max="15" />
                 </label>
               </div>
 
+              <div class="row between center gap-8 vid-duration-bar">
+                <span id="vid-duration-summary" class="muted">~2.06s (33 frames @ 16 fps · Wan 4n+1)</span>
+                <div class="row gap-8">
+                  <button type="button" class="btn btn-ghost btn-xs" data-vid-sec="2">2s</button>
+                  <button type="button" class="btn btn-ghost btn-xs" data-vid-sec="3">3s</button>
+                  <button type="button" class="btn btn-ghost btn-xs" data-vid-sec="5">5s</button>
+                  <button type="button" class="btn btn-ghost btn-xs" data-vid-sec="8">8s</button>
+                </div>
+              </div>
+
               <div class="grid-3">
+                <label class="field">
+                  <span>Frames</span>
+                  <input id="vid-frames" type="number" value="33" min="9" max="241" step="4" />
+                </label>
                 <label class="field">
                   <span>FPS</span>
                   <input id="vid-fps" type="number" value="16" min="6" max="30" />
@@ -376,14 +415,22 @@
                   <span>Steps</span>
                   <input id="vid-steps" type="number" value="20" min="5" max="50" />
                 </label>
+              </div>
+
+              <div class="grid-2">
                 <label class="field">
                   <span>CFG</span>
                   <input id="vid-cfg" type="number" value="6.0" step="0.5" />
+                </label>
+                <label class="field">
+                  <span>Seed (-1 = Random)</span>
+                  <input id="vid-seed" type="number" value="-1" />
                 </label>
               </div>
 
               <div class="row gap-8 mt-8">
                 <button id="btn-gen-video" class="btn btn-primary flex-1">🎬 Generate Video</button>
+                <button id="btn-resume-vid" class="btn btn-accent" type="button" disabled title="Re-run the last stopped or previous video job with the same settings and seed">▶ Resume</button>
                 <button id="btn-interrupt-vid" class="btn btn-danger">Stop</button>
               </div>
             </div>
@@ -394,8 +441,143 @@
               <h3>Video Output</h3>
               <span id="vid-status" class="muted">Idle</span>
             </div>
+            <div id="vid-progress-wrap" class="gen-progress hidden" aria-live="polite">
+              <div class="row between center gen-progress-meta">
+                <span class="row center gap-8">
+                  <span id="vid-progress-dot" class="gen-live-dot"></span>
+                  <span id="vid-progress-label" class="gen-progress-label">Queued...</span>
+                </span>
+                <span id="vid-progress-pct" class="gen-progress-pct">0%</span>
+              </div>
+              <div class="progress-track gen-progress-track">
+                <div id="vid-progress-fill" class="progress-fill" style="width: 0%"></div>
+              </div>
+              <div class="row between center gen-progress-sub">
+                <span id="vid-progress-hint" class="gen-progress-hint">Waiting for ComfyUI...</span>
+                <span id="vid-progress-elapsed" class="gen-progress-elapsed">Elapsed 00:00</span>
+              </div>
+              <div id="vid-error-actions" class="row end gap-8 mt-8 hidden">
+                <button id="btn-resume-vid-inline" class="btn btn-accent btn-sm hidden" type="button">▶ Resume Video</button>
+                <button id="btn-copy-vid-error" class="btn btn-ghost btn-sm" type="button">Copy Error Log</button>
+              </div>
+            </div>
             <div id="vid-preview-box" class="preview-canvas mt-12">
               <div class="empty-state">Generated videos (Animated WebP / MP4) will play here.<br/>Download Wan 2.1 1.3B (8GB VRAM friendly) or SVD in Model Hub to start.</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3B: LIP SYNC STUDIO -->
+      <section id="tab-lipsync" class="tab-panel">
+        <div class="studio-layout">
+          <div class="card studio-controls">
+            <h3>Lip Sync & Audio Dubbing</h3>
+            <p class="muted">Sync a video character's mouth movement to any speech/voice audio using LatentSync 1.6 or MuseTalk.</p>
+            <div class="form-stack mt-12">
+              <label class="field">
+                <span>Lip Sync Engine</span>
+                <select id="ls-engine">
+                  <option value="latentsync">LatentSync 1.6 (512×512 · Best Quality)</option>
+                  <option value="musetalk">MuseTalk (Fast · Real-Time Style)</option>
+                </select>
+              </label>
+
+              <label class="field">
+                <div class="row between center">
+                  <span>Source Video from Gallery (Optional)</span>
+                  <button id="btn-ls-refresh-gallery" class="btn btn-ghost btn-xs" type="button">↻ Refresh</button>
+                </div>
+                <select id="ls-gallery-video">
+                  <option value="">-- Or upload a video file below --</option>
+                </select>
+              </label>
+
+              <label class="field">
+                <span>Or Upload Video File (.mp4, .webm, .mov, .webp)</span>
+                <input id="ls-video-upload" type="file" accept="video/*,.webp" />
+              </label>
+
+              <label class="field">
+                <span>Voice / Audio Track (.wav, .mp3, .m4a, .ogg, .flac)</span>
+                <input id="ls-audio-upload" type="file" accept="audio/*" />
+              </label>
+
+              <div id="ls-latentsync-opts">
+                <div class="grid-3">
+                  <label class="field">
+                    <span>Lips Expression</span>
+                    <input id="ls-expression" type="number" value="1.5" step="0.1" min="1.0" max="3.0" />
+                  </label>
+                  <label class="field">
+                    <span>Steps</span>
+                    <input id="ls-steps" type="number" value="20" min="5" max="50" />
+                  </label>
+                  <label class="field">
+                    <span>Seed (-1 = Random)</span>
+                    <input id="ls-seed" type="number" value="1247" />
+                  </label>
+                </div>
+                <label class="field mt-8">
+                  <span>Video/Audio Length Match</span>
+                  <select id="ls-length-mode">
+                    <option value="loop_to_audio">Loop video to match audio</option>
+                    <option value="pingpong">Ping-pong video to match audio</option>
+                    <option value="normal">Trim to shorter track</option>
+                  </select>
+                </label>
+              </div>
+
+              <div id="ls-musetalk-opts" class="hidden">
+                <div class="grid-3">
+                  <label class="field">
+                    <span>FPS</span>
+                    <input id="ls-fps" type="number" value="25" min="10" max="60" />
+                  </label>
+                  <label class="field">
+                    <span>Batch Size</span>
+                    <input id="ls-batch" type="number" value="8" min="1" max="32" />
+                  </label>
+                  <label class="field">
+                    <span>BBox Shift</span>
+                    <input id="ls-bbox-shift" type="number" value="0" min="-50" max="50" />
+                  </label>
+                </div>
+              </div>
+
+              <div class="row gap-8 mt-8">
+                <button id="btn-gen-lipsync" class="btn btn-primary flex-1">🎤 Generate Lip Sync Video</button>
+                <button id="btn-interrupt-ls" class="btn btn-danger">Stop</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card studio-preview">
+            <div class="row between center">
+              <h3>Lip Sync Output</h3>
+              <span id="ls-status" class="muted">Idle</span>
+            </div>
+            <div id="ls-progress-wrap" class="gen-progress hidden" aria-live="polite">
+              <div class="row between center gen-progress-meta">
+                <span class="row center gap-8">
+                  <span id="ls-progress-dot" class="gen-live-dot"></span>
+                  <span id="ls-progress-label" class="gen-progress-label">Queued...</span>
+                </span>
+                <span id="ls-progress-pct" class="gen-progress-pct">0%</span>
+              </div>
+              <div class="progress-track gen-progress-track">
+                <div id="ls-progress-fill" class="progress-fill" style="width: 0%"></div>
+              </div>
+              <div class="row between center gen-progress-sub">
+                <span id="ls-progress-hint" class="gen-progress-hint">Waiting for ComfyUI...</span>
+                <span id="ls-progress-elapsed" class="gen-progress-elapsed">Elapsed 00:00</span>
+              </div>
+              <div id="ls-error-actions" class="row end mt-8 hidden">
+                <button id="btn-copy-ls-error" class="btn btn-ghost btn-sm" type="button">Copy Error Log</button>
+              </div>
+            </div>
+            <div id="ls-preview-box" class="preview-canvas mt-12">
+              <div class="empty-state">Lip-synced MP4 videos with audio will play here.<br/>Create a video in Video Studio first (or upload any face video) and attach your speech audio.</div>
             </div>
           </div>
         </div>

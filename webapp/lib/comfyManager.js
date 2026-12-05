@@ -69,6 +69,7 @@ export class ComfyManager extends EventEmitter {
       "vae",
       "text_encoders",
       "clip_vision",
+      "audio_encoders",
       "upscale_models",
       "controlnet"
     ];
@@ -84,11 +85,13 @@ export class ComfyManager extends EventEmitter {
       `    base_path: ${normalized}/`,
       "    checkpoints: checkpoints/",
       "    diffusion_models: diffusion_models/",
+      "    unet: diffusion_models/",
       "    loras: loras/",
       "    vae: vae/",
       "    text_encoders: text_encoders/",
       "    clip: text_encoders/",
       "    clip_vision: clip_vision/",
+      "    audio_encoders: audio_encoders/",
       "    upscale_models: upscale_models/",
       "    controlnet: controlnet/"
     ].join("\n") + "\n";

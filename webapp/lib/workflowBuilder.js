@@ -284,16 +284,25 @@ export function buildVideoWorkflow(params) {
   }
 
   // Default: Wan 2.1 / Wan 2.2 Text-to-Video (1.3B / 5B / 14B)
+  const isGgufModel = typeof model === "string" && model.toLowerCase().endsWith(".gguf");
+  const isGgufTextEncoder = typeof textEncoder === "string" && textEncoder.toLowerCase().endsWith(".gguf");
   const workflow = {
-    "1": {
-      class_type: "UNETLoader",
-      inputs: {
-        unet_name: model,
-        weight_dtype: "default"
-      }
-    },
+    "1": isGgufModel
+      ? {
+          class_type: "UnetLoaderGGUF",
+          inputs: {
+            unet_name: model
+          }
+        }
+      : {
+          class_type: "UNETLoader",
+          inputs: {
+            unet_name: model,
+            weight_dtype: "default"
+          }
+        },
     "2": {
-      class_type: "CLIPLoader",
+      class_type: isGgufTextEncoder ? "CLIPLoaderGGUF" : "CLIPLoader",
       inputs: {
         clip_name: textEncoder,
         type: "wan"
@@ -376,5 +385,119 @@ export function buildVideoWorkflow(params) {
     workflow["7"].inputs.model = ["11", 0];
   }
 
+  return workflow;
+}
+
+export function buildLipSyncWorkflow(params) {
+  const {
+    engine = "latentsync", // latentsync | musetalk
+    inputVideo,
+    inputAudio,
+    fps = 25,
+    seed = Math.floor(Math.random() * 2147483647),
+    lipsExpression = 1.5,
+    inferenceSteps = 20,
+    lengthMode = "loop_to_audio", // normal | pingpong | loop_to_audio
+    batchSize = 8,
+    bboxShift = 0,
+    vae = "sd-vae-ft-mse.safetensors"
+  } = params;
+
+  const targetFps = engine === "latentsync" ? 25 : Number(fps || 25);
+
+  const workflow = {
+    "1": {
+      class_type: "VHS_LoadVideo",
+      inputs: {
+        video: inputVideo,
+        force_rate: targetFps,
+        custom_width: 0,
+        custom_height: 0,
+        frame_load_cap: 0,
+        skip_first_frames: 0,
+        select_every_nth: 1
+      }
+    },
+    "2": {
+      class_type: "LoadAudio",
+      inputs: {
+        audio: inputAudio
+      }
+    }
+  };
+
+  if (engine === "musetalk") {
+    workflow["3"] = {
+      class_type: "UNETLoader_MuseTalk",
+      inputs: {}
+    };
+    workflow["4"] = {
+      class_type: "VAELoader",
+      inputs: {
+        vae_name: vae || "sd-vae-ft-mse.safetensors"
+      }
+    };
+    workflow["5"] = {
+      class_type: "MuseTalkAutoLipSync",
+      inputs: {
+        model: ["3", 0],
+        vae: ["4", 0],
+        images: ["1", 0],
+        audio: ["2", 0],
+        fps: targetFps,
+        batch_size: Number(batchSize || 8),
+        bbox_shift: Number(bboxShift || 0)
+      }
+    };
+    workflow["6"] = {
+      class_type: "VHS_VideoCombine",
+      inputs: {
+        images: ["5", 0],
+        audio: ["5", 1],
+        frame_rate: targetFps,
+        loop_count: 0,
+        filename_prefix: "studio_lipsync_musetalk",
+        format: "video/h264-mp4",
+        pingpong: false,
+        save_output: true
+      }
+    };
+    return workflow;
+  }
+
+  // Default: LatentSync 1.6
+  workflow["3"] = {
+    class_type: "VideoLengthAdjuster",
+    inputs: {
+      images: ["1", 0],
+      audio: ["2", 0],
+      mode: lengthMode || "loop_to_audio",
+      fps: 25.0,
+      silent_padding_sec: 0.5
+    }
+  };
+  workflow["4"] = {
+    class_type: "LatentSyncNode",
+    inputs: {
+      images: ["3", 0],
+      audio: ["3", 1],
+      seed: Number(seed),
+      lips_expression: Number(lipsExpression || 1.5),
+      inference_steps: Number(inferenceSteps || 20)
+    }
+  };
+  workflow["5"] = {
+    class_type: "VHS_VideoCombine",
+    inputs: {
+      images: ["4", 0],
+      audio: ["4", 1],
+      frame_rate: 25,
+      loop_count: 0,
+      filename_prefix: "studio_lipsync_latentsync",
+      format: "video/h264-mp4",
+      pingpong: false,
+      save_output: true
+    }
+  };
   return workflow;
 }
