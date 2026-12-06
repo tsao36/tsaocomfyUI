@@ -2,7 +2,8 @@
 param(
     [int]$Port = 3000,
     [switch]$NoBrowser,
-    [switch]$Restart
+    [switch]$Restart,
+    [switch]$NoPopup
 )
 
 $ErrorActionPreference = "Stop"
@@ -24,6 +25,10 @@ function Test-StudioReady {
 }
 
 function Show-LauncherError([string]$Message) {
+    if ($NoPopup) {
+        Write-Error $Message
+        return
+    }
     try {
         Add-Type -AssemblyName System.Windows.Forms
         [System.Windows.Forms.MessageBox]::Show(
@@ -115,6 +120,10 @@ try {
     if (-not $NoBrowser) {
         Start-Process $StudioUrl
     }
+
+    $action = if ($Restart) { "restarted" } else { "started" }
+    Write-Host "ComfyUI Studio $action successfully (PID $($process.Id))."
+    Write-Host $StudioUrl
 } catch {
     Show-LauncherError $_.Exception.Message
     exit 1

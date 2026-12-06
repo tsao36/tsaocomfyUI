@@ -52,11 +52,45 @@ function broadcastSSE(event, data) {
 async function syncComfyQueue() {
   try {
     const health = await comfy.checkHealth();
-    if (!health.alive) return;
+    if (!health.alive) {
+      if (comfyProgress.hasActivePrompts()) {
+        comfyProgress.handleComfyStopped("Interrupted (ComfyUI offline)");
+      }
+      return;
+    }
     await comfyProgress.ensureConnected();
     const res = await fetch(`${comfy.baseUrl}/queue`, { signal: AbortSignal.timeout(2000) });
     if (res.ok) {
       const queueData = await res.json();
+      const liveIds = new Set(
+        [
+          ...(Array.isArray(queueData.queue_running) ? queueData.queue_running : []),
+          ...(Array.isArray(queueData.queue_pending) ? queueData.queue_pending : [])
+        ]
+          .filter((item) => Array.isArray(item) && item[1])
+          .map((item) => String(item[1]))
+      );
+      for (const active of comfyProgress.getActiveStates()) {
+        if (liveIds.has(active.promptId)) continue;
+        try {
+          const histRes = await fetch(`${comfy.baseUrl}/history/${encodeURIComponent(active.promptId)}`, {
+            signal: AbortSignal.timeout(2000)
+          });
+          if (histRes.ok) {
+            const hist = await histRes.json();
+            const entry = hist && hist[active.promptId];
+            if (entry) {
+              if (entry.status?.status_str === "error") {
+                comfyProgress.failPrompt(active.promptId);
+              } else {
+                comfyProgress.completePrompt(active.promptId);
+              }
+            }
+          }
+        } catch {
+          // fall through so syncFromQueue marks vanished prompt as interrupted
+        }
+      }
       comfyProgress.syncFromQueue(queueData);
     }
   } catch {
@@ -69,7 +103,14 @@ comfy.on("status", (state) => {
   broadcastSSE("comfy_status", state);
   if (state.status === "running") {
     syncComfyQueue();
+  } else if (state.status === "stopped" || state.status === "error") {
+    comfyProgress.handleComfyStopped(
+      state.status === "error" ? "Interrupted (ComfyUI crashed)" : "Interrupted (ComfyUI stopped)"
+    );
   }
+});
+comfyProgress.on("reconnected", () => {
+  syncComfyQueue();
 });
 comfyProgress.on("progress", (progress) => broadcastSSE("generation_progress", progress));
 downloader.on("progress", (job) => broadcastSSE("download_progress", job));
@@ -253,9 +294,7 @@ const server = http.createServer(async (req, res) => {
         Connection: "keep-alive"
       });
       res.write(`event: comfy_status\ndata: ${JSON.stringify(comfy.getState())}\n\n`);
-      if (comfyProgress.getActiveStates().length === 0) {
-        await syncComfyQueue();
-      }
+      await syncComfyQueue();
       for (const active of comfyProgress.getActiveStates()) {
         res.write(`event: generation_progress\ndata: ${JSON.stringify(active)}\n\n`);
       }
@@ -422,7 +461,11 @@ const server = http.createServer(async (req, res) => {
       }
       const workflow = buildImageWorkflow(body);
       const submitted = await submitToComfy(workflow, "image");
-      return sendJson(res, 200, { ...submitted, workflow });
+      const resizedTo =
+        body.mode === "img2img" && body.inputImage
+          ? { width: Number(body.width || 1024), height: Number(body.height || 1024) }
+          : null;
+      return sendJson(res, 200, { ...submitted, workflow, resizedTo });
     }
 
     if (req.method === "POST" && pathname === "/api/generate/video") {

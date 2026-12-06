@@ -13,7 +13,8 @@ import {
   durationToFrames,
   framesToDuration,
   formatVideoDurationSummary,
-  canResumeVideoJob
+  canResumeVideoJob,
+  canStopGeneration
 } from "./videoControls.js";
 
 const LAST_VIDEO_JOB_KEY = "studio_last_video_job";
@@ -47,6 +48,7 @@ const state = {
   galleryFilter: "all",
   imgMode: "txt2img",
   uploadedImgFile: "",
+  uploadedImgMeta: null,
   uploadedVidFile: "",
   uploadedLsVideoFile: "",
   uploadedLsAudioFile: "",
@@ -620,36 +622,81 @@ $("#btn-copy-vid-error").addEventListener("click", () =>
 );
 
 // Image Studio
+function updateImgResizeNote(applied = false) {
+  const noteEl = $("#img-resize-note");
+  if (!noteEl) return;
+  const [targetW, targetH] = ($("#img-preset")?.value || "1024x1024").split("x").map(Number);
+  const meta = state.uploadedImgMeta;
+  if (meta && meta.width && meta.height) {
+    if (meta.width !== targetW || meta.height !== targetH) {
+      noteEl.textContent = applied
+        ? `Note: Source image (${meta.width} × ${meta.height}) has been resized (center-cropped) to ${targetW} × ${targetH}.`
+        : `Note: Source image (${meta.width} × ${meta.height}) will be automatically resized (center-cropped) to ${targetW} × ${targetH} before encoding.`;
+    } else {
+      noteEl.textContent = `Source image matches target resolution (${targetW} × ${targetH}).`;
+    }
+  } else {
+    noteEl.textContent = applied
+      ? `Note: Source image has been resized (center-cropped) to ${targetW} × ${targetH}.`
+      : `Note: Source images are automatically resized (center-cropped) to ${targetW} × ${targetH} before encoding.`;
+  }
+}
+
 $$("[data-img-mode]").forEach((btn) =>
   btn.addEventListener("click", () => {
     state.imgMode = btn.dataset.imgMode;
     $$("[data-img-mode]").forEach((b) => b.classList.toggle("active", b === btn));
     $("#img2img-box").classList.toggle("hidden", state.imgMode !== "img2img");
+    if (state.imgMode === "img2img") updateImgResizeNote();
   })
 );
 
+$("#img-preset")?.addEventListener("change", () => {
+  if (state.imgMode === "img2img") updateImgResizeNote();
+});
+
 $("#img-denoise").addEventListener("input", (e) => ($("#img-denoise-val").textContent = e.target.value));
+
+function readImageDimensions(dataUrl) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => resolve({ width: img.naturalWidth, height: img.naturalHeight });
+    img.onerror = () => resolve(null);
+    img.src = dataUrl;
+  });
+}
 
 async function uploadImageFile(fileInput) {
   const file = fileInput.files?.[0];
-  if (!file) return "";
+  if (!file) return { filename: "", meta: null };
   const dataUrl = await new Promise((resolve, reject) => {
     const r = new FileReader();
     r.onload = () => resolve(r.result);
     r.onerror = reject;
     r.readAsDataURL(file);
   });
-  const res = await api("/api/comfy/upload-image", {
-    method: "POST",
-    body: { dataUrl, filename: file.name }
-  });
-  return res.filename;
+  const [meta, res] = await Promise.all([
+    readImageDimensions(dataUrl),
+    api("/api/comfy/upload-image", {
+      method: "POST",
+      body: { dataUrl, filename: file.name }
+    })
+  ]);
+  return { filename: res.filename, meta };
 }
 
 $("#img-upload").addEventListener("change", async (e) => {
   try {
-    state.uploadedImgFile = await uploadImageFile(e.target);
-    toast(`Uploaded ${state.uploadedImgFile}`, "success");
+    const { filename, meta } = await uploadImageFile(e.target);
+    state.uploadedImgFile = filename;
+    state.uploadedImgMeta = meta;
+    updateImgResizeNote();
+    const [targetW, targetH] = ($("#img-preset")?.value || "1024x1024").split("x").map(Number);
+    if (meta && (meta.width !== targetW || meta.height !== targetH)) {
+      toast(`Uploaded ${filename} (${meta.width}×${meta.height}) — will be resized to ${targetW}×${targetH}`, "info");
+    } else {
+      toast(`Uploaded ${filename}`, "success");
+    }
   } catch (err) {
     toast(err.message, "error");
   }
@@ -657,7 +704,8 @@ $("#img-upload").addEventListener("change", async (e) => {
 
 $("#vid-upload").addEventListener("change", async (e) => {
   try {
-    state.uploadedVidFile = await uploadImageFile(e.target);
+    const { filename } = await uploadImageFile(e.target);
+    state.uploadedVidFile = filename;
     toast(`Uploaded ${state.uploadedVidFile}`, "success");
   } catch (err) {
     toast(err.message, "error");
@@ -676,8 +724,17 @@ function getStudioElements(kind) {
     fillEl: $(`#${prefix}-progress-fill`),
     hintEl: $(`#${prefix}-progress-hint`),
     elapsedEl: $(`#${prefix}-progress-elapsed`),
-    errorActionsEl: $(`#${prefix}-error-actions`)
+    errorActionsEl: $(`#${prefix}-error-actions`),
+    stopBtn: $(`#btn-interrupt-${prefix}`)
   };
+}
+
+function updateStopButton(kind) {
+  const { stopBtn } = getStudioElements(kind);
+  if (!stopBtn) return;
+  const active = canStopGeneration(state.activeProgress[kind]);
+  stopBtn.disabled = !active;
+  stopBtn.title = active ? "Stop the current generation" : "No active generation to stop";
 }
 
 function formatDuration(ms) {
@@ -769,6 +826,8 @@ function renderGenerationProgress(kind, progress) {
     state.activeProgress[kind] = null;
     wrapEl.classList.add("hidden");
     if (errorActionsEl) errorActionsEl.classList.add("hidden");
+    updateStopButton(kind);
+    if (kind === "video") updateVideoResumeButtons();
     ensureProgressTicker();
     return;
   }
@@ -830,6 +889,7 @@ function renderGenerationProgress(kind, progress) {
       errorActionsEl.classList.toggle("hidden", phase !== "error");
     }
   }
+  updateStopButton(kind);
   if (kind === "video") {
     updateVideoResumeButtons();
   }
@@ -1004,7 +1064,17 @@ $("#btn-gen-image").addEventListener("click", async () => {
         indeterminate: true
       });
     }
-    toast("Queued image generation!", "info");
+    if (res.resizedTo) {
+      updateImgResizeNote(true);
+      const src = state.uploadedImgMeta;
+      const resizeMsg =
+        src && (src.width !== res.resizedTo.width || src.height !== res.resizedTo.height)
+          ? `Image resized from ${src.width}×${src.height} to ${res.resizedTo.width}×${res.resizedTo.height}.`
+          : `Image resized to ${res.resizedTo.width}×${res.resizedTo.height}.`;
+      toast(`Queued image generation! ${resizeMsg}`, "info");
+    } else {
+      toast("Queued image generation!", "info");
+    }
     pollPromptOutput(res.prompt_id, "image");
   } catch (err) {
     renderGenerationProgress("image", null);
@@ -1102,10 +1172,16 @@ async function resumeLastVideoJob() {
 $("#btn-resume-vid")?.addEventListener("click", resumeLastVideoJob);
 $("#btn-resume-vid-inline")?.addEventListener("click", resumeLastVideoJob);
 
-const interruptComfy = (kind) =>
-  api("/api/comfy/interrupt", { method: "POST" })
+const interruptComfy = (kind) => {
+  if (!canStopGeneration(state.activeProgress[kind])) {
+    updateStopButton(kind);
+    return;
+  }
+  const { stopBtn } = getStudioElements(kind);
+  if (stopBtn) stopBtn.disabled = true;
+  return api("/api/comfy/interrupt", { method: "POST" })
     .then(() => {
-      if (state.activePrompts[kind]) {
+      if (state.activePrompts[kind] && canStopGeneration(state.activeProgress[kind])) {
         state.promptTerminal.set(state.activePrompts[kind], "interrupted");
         renderGenerationProgress(kind, {
           promptId: state.activePrompts[kind],
@@ -1115,10 +1191,16 @@ const interruptComfy = (kind) =>
           stageLabel: "Interrupted",
           indeterminate: false
         });
+      } else {
+        updateStopButton(kind);
       }
       toast("Interrupted", "info");
     })
-    .catch((err) => toast(err.message, "error"));
+    .catch((err) => {
+      updateStopButton(kind);
+      toast(err.message, "error");
+    });
+};
 $("#btn-interrupt-img").addEventListener("click", () => interruptComfy("image"));
 $("#btn-interrupt-vid").addEventListener("click", () => interruptComfy("video"));
 $("#btn-interrupt-ls").addEventListener("click", () => interruptComfy("lipsync"));
@@ -1707,6 +1789,9 @@ $("#lightbox-del").addEventListener("click", async () => {
 async function init() {
   syncVideoDurationUI("init");
   updateVideoResumeButtons();
+  updateStopButton("image");
+  updateStopButton("video");
+  updateStopButton("lipsync");
   connectSSE();
   const logsData = await api("/api/comfy/logs").catch(() => ({ logs: [] }));
   for (const l of logsData.logs || []) appendLog(l);

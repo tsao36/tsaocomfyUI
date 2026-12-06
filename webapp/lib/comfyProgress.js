@@ -53,7 +53,7 @@ export function describeNodeStage(nodeType, kind = "image") {
   if (/CLIPTextEncode|Conditioning/i.test(nodeType)) {
     return { phase: "running", label: "Encoding prompt...", basePercent: 12 };
   }
-  if (/LoadImage|VAEEncode|Empty.*Latent|ModelSampling|CFGGuidance/i.test(nodeType)) {
+  if (/LoadImage|ImageScale|VAEEncode|Empty.*Latent|ModelSampling|CFGGuidance/i.test(nodeType)) {
     return { phase: "running", label: "Preparing latent...", basePercent: 15 };
   }
   return { phase: "running", label: `Running ${nodeType}...`, basePercent: 10 };
@@ -76,6 +76,7 @@ export class ComfyProgressTracker extends EventEmitter {
     this.wsUrl = "";
     this.closed = false;
     this.reconnectTimer = null;
+    this._hasConnectedOnce = false;
     this.currentPromptId = null;
     this.prompts = new Map(); // promptId -> { kind, nodeTypes, state }
   }
@@ -151,6 +152,13 @@ export class ComfyProgressTracker extends EventEmitter {
     }
     this.ws = sock;
 
+    sock.addEventListener("open", () => {
+      if (this._hasConnectedOnce) {
+        this.emit("reconnected");
+      }
+      this._hasConnectedOnce = true;
+    });
+
     sock.addEventListener("message", (event) => {
       if (typeof event.data !== "string") return; // ignore binary preview frames
       try {
@@ -217,6 +225,54 @@ export class ComfyProgressTracker extends EventEmitter {
       }
     }
     return active;
+  }
+
+  interruptAllActive(stageLabel = "Interrupted") {
+    const interrupted = [];
+    for (const [promptId, entry] of this.prompts.entries()) {
+      if (["completed", "error", "interrupted"].includes(entry.state.phase)) continue;
+      const updated = this._updateAndEmit(promptId, {
+        phase: "interrupted",
+        nodeId: null,
+        nodeType: null,
+        stageLabel,
+        indeterminate: false
+      });
+      if (updated) interrupted.push(updated);
+    }
+    this.currentPromptId = null;
+    return interrupted;
+  }
+
+  handleComfyStopped(stageLabel = "Interrupted (ComfyUI stopped)") {
+    this._teardownSocket();
+    return this.interruptAllActive(stageLabel);
+  }
+
+  completePrompt(promptId) {
+    const entry = this.prompts.get(promptId);
+    if (!entry || ["completed", "error", "interrupted"].includes(entry.state.phase)) return null;
+    if (this.currentPromptId === promptId) this.currentPromptId = null;
+    return this._updateAndEmit(promptId, {
+      phase: "completed",
+      percent: 100,
+      nodeId: null,
+      nodeType: null,
+      stageLabel: "Completed",
+      indeterminate: false
+    });
+  }
+
+  failPrompt(promptId, error = "ComfyUI workflow execution error") {
+    const entry = this.prompts.get(promptId);
+    if (!entry || ["completed", "error", "interrupted"].includes(entry.state.phase)) return null;
+    if (this.currentPromptId === promptId) this.currentPromptId = null;
+    return this._updateAndEmit(promptId, {
+      phase: "error",
+      stageLabel: "Generation failed",
+      indeterminate: false,
+      error
+    });
   }
 
   registerPrompt(promptId, { kind = "unknown", workflow = null, queuePosition = null } = {}) {
@@ -288,12 +344,14 @@ export class ComfyProgressTracker extends EventEmitter {
   syncFromQueue(queueData) {
     if (!queueData || typeof queueData !== "object") return [];
     const synced = [];
+    const liveIds = new Set();
     const running = Array.isArray(queueData.queue_running) ? queueData.queue_running : [];
     const pending = Array.isArray(queueData.queue_pending) ? queueData.queue_pending : [];
 
     for (const item of running) {
       if (!Array.isArray(item) || !item[1]) continue;
       const promptId = String(item[1]);
+      liveIds.add(promptId);
       const workflow = item[2] && typeof item[2] === "object" ? item[2] : null;
       const extra = item[3] && typeof item[3] === "object" ? item[3] : {};
       const kind = inferWorkflowKind(workflow);
@@ -319,12 +377,26 @@ export class ComfyProgressTracker extends EventEmitter {
     pending.forEach((item, idx) => {
       if (!Array.isArray(item) || !item[1]) return;
       const promptId = String(item[1]);
+      liveIds.add(promptId);
       const workflow = item[2] && typeof item[2] === "object" ? item[2] : null;
       const kind = inferWorkflowKind(workflow);
       const pos = running.length + idx + 1;
       const state = this.registerPrompt(promptId, { kind, workflow, queuePosition: pos });
       synced.push(state);
     });
+
+    for (const [promptId, entry] of this.prompts.entries()) {
+      if (["completed", "error", "interrupted"].includes(entry.state.phase)) continue;
+      if (liveIds.has(promptId)) continue;
+      if (this.currentPromptId === promptId) this.currentPromptId = null;
+      this._updateAndEmit(promptId, {
+        phase: "interrupted",
+        nodeId: null,
+        nodeType: null,
+        stageLabel: "Interrupted",
+        indeterminate: false
+      });
+    }
 
     return synced;
   }

@@ -35,6 +35,7 @@ test("buildImageWorkflow creates a complete txt2img graph", () => {
     negative: ["3", 0],
     latent_image: ["4", 0]
   });
+  assert.equal(workflow["6"].class_type, "VAEDecodeTiled");
   assert.deepEqual(workflow["7"].inputs.images, ["6", 0]);
 });
 
@@ -56,11 +57,13 @@ test("buildImageWorkflow rewires optional VAE and LoRA inputs", () => {
   assert.deepEqual(workflow["5"].inputs.model, ["9", 0]);
 });
 
-test("buildImageWorkflow configures img2img latent encoding", () => {
+test("buildImageWorkflow configures img2img scaling and tiled VAE encoding", () => {
   const workflow = buildImageWorkflow({
     checkpoint: "base.safetensors",
     mode: "img2img",
     inputImage: "input.png",
+    width: "832",
+    height: "1216",
     denoise: "0.42"
   });
 
@@ -68,10 +71,28 @@ test("buildImageWorkflow configures img2img latent encoding", () => {
     class_type: "LoadImage",
     inputs: { image: "input.png" }
   });
-  assert.deepEqual(workflow["4"], {
-    class_type: "VAEEncode",
-    inputs: { pixels: ["10", 0], vae: ["1", 2] }
+  assert.deepEqual(workflow["11"], {
+    class_type: "ImageScale",
+    inputs: {
+      image: ["10", 0],
+      upscale_method: "lanczos",
+      width: 832,
+      height: 1216,
+      crop: "center"
+    }
   });
+  assert.deepEqual(workflow["4"], {
+    class_type: "VAEEncodeTiled",
+    inputs: {
+      pixels: ["11", 0],
+      vae: ["1", 2],
+      tile_size: 512,
+      overlap: 64,
+      temporal_size: 64,
+      temporal_overlap: 8
+    }
+  });
+  assert.equal(workflow["6"].class_type, "VAEDecodeTiled");
   assert.equal(workflow["5"].inputs.denoise, 0.42);
 });
 

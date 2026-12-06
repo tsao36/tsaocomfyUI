@@ -7,7 +7,8 @@ import {
   durationToFrames,
   framesToDuration,
   formatVideoDurationSummary,
-  canResumeVideoJob
+  canResumeVideoJob,
+  canStopGeneration
 } from "../public/videoControls.js";
 
 test("snapFramesForEngine respects engine frame rules and bounds", () => {
@@ -58,4 +59,18 @@ test("canResumeVideoJob allows resume only when a job exists and is not actively
   assert.equal(canResumeVideoJob(job, { phase: "interrupted" }), true);
   assert.equal(canResumeVideoJob(job, { phase: "error" }), true);
   assert.equal(canResumeVideoJob(job, { phase: "completed" }), true);
+});
+
+test("canStopGeneration allows stopping only while a job is actively running", () => {
+  assert.equal(canStopGeneration(null), false);
+  assert.equal(canStopGeneration(undefined), false);
+  assert.equal(canStopGeneration({}), false);
+  assert.equal(canStopGeneration({ phase: "queued" }), true);
+  assert.equal(canStopGeneration({ phase: "running" }), true);
+  assert.equal(canStopGeneration({ phase: "sampling" }), true);
+  assert.equal(canStopGeneration({ phase: "decoding" }), true);
+  assert.equal(canStopGeneration({ phase: "saving" }), true);
+  assert.equal(canStopGeneration({ phase: "completed" }), false);
+  assert.equal(canStopGeneration({ phase: "error" }), false);
+  assert.equal(canStopGeneration({ phase: "interrupted" }), false);
 });

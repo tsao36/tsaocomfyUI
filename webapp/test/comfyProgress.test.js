@@ -228,3 +228,85 @@ test("syncFromQueue discovers running and pending video workflows from ComfyUI /
   assert.equal(synced[1].queuePosition, 2);
   assert.match(synced[1].stageLabel, /#2 in queue/);
 });
+
+test("syncFromQueue marks vanished prompts as interrupted after ComfyUI restart", () => {
+  const tracker = new ComfyProgressTracker({
+    getBaseUrl: () => "http://127.0.0.1:8188",
+    WebSocketImpl: FakeWebSocket
+  });
+  const events = [];
+  tracker.on("progress", (p) => events.push({ ...p }));
+
+  const vidWorkflow = buildVideoWorkflow({
+    engine: "wan21",
+    model: "wan2.1_t2v_1.3B.safetensors",
+    textEncoder: "umt5.safetensors",
+    vae: "wan_vae.safetensors"
+  });
+  tracker.registerPrompt("vid-stuck", { kind: "video", workflow: vidWorkflow });
+  tracker.handleMessage({ type: "execution_start", data: { prompt_id: "vid-stuck" } });
+  tracker.handleMessage({ type: "executing", data: { prompt_id: "vid-stuck", node: "2" } });
+
+  assert.equal(tracker.getActiveStates().length, 1);
+  assert.equal(tracker.getActiveStates()[0].stageLabel, "Loading text encoder...");
+
+  // ComfyUI restarted and now reports an empty queue
+  tracker.syncFromQueue({ queue_running: [], queue_pending: [] });
+
+  assert.equal(tracker.getActiveStates().length, 0);
+  const last = events[events.length - 1];
+  assert.equal(last.promptId, "vid-stuck");
+  assert.equal(last.phase, "interrupted");
+  assert.equal(last.indeterminate, false);
+});
+
+test("handleComfyStopped interrupts active prompts and tears down the socket", async () => {
+  FakeWebSocket.instances = [];
+  const tracker = new ComfyProgressTracker({
+    getBaseUrl: () => "http://127.0.0.1:8188",
+    WebSocketImpl: FakeWebSocket
+  });
+  const events = [];
+  tracker.on("progress", (p) => events.push({ ...p }));
+
+  const connectPromise = tracker.ensureConnected(1000);
+  const ws = FakeWebSocket.instances[0];
+  ws.open();
+  await connectPromise;
+
+  tracker.registerPrompt("vid-stop", { kind: "video" });
+  tracker.handleMessage({ type: "execution_start", data: { prompt_id: "vid-stop" } });
+
+  const interrupted = tracker.handleComfyStopped("Interrupted (ComfyUI stopped)");
+  assert.equal(interrupted.length, 1);
+  assert.equal(interrupted[0].phase, "interrupted");
+  assert.equal(interrupted[0].stageLabel, "Interrupted (ComfyUI stopped)");
+  assert.equal(tracker.getActiveStates().length, 0);
+  assert.equal(tracker.ws, null);
+});
+
+test("ComfyProgressTracker emits reconnected on subsequent WebSocket opens", async () => {
+  FakeWebSocket.instances = [];
+  const tracker = new ComfyProgressTracker({
+    getBaseUrl: () => "http://127.0.0.1:8188",
+    WebSocketImpl: FakeWebSocket,
+    reconnectDelayMs: 10
+  });
+  let reconnectedCount = 0;
+  tracker.on("reconnected", () => {
+    reconnectedCount += 1;
+  });
+
+  const p1 = tracker.ensureConnected(1000);
+  FakeWebSocket.instances[0].open();
+  await p1;
+  assert.equal(reconnectedCount, 0);
+
+  FakeWebSocket.instances[0].close();
+  const p2 = tracker.ensureConnected(1000);
+  FakeWebSocket.instances[1].open();
+  await p2;
+  assert.equal(reconnectedCount, 1);
+
+  tracker.close();
+});

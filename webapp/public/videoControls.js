@@ -40,8 +40,15 @@ export function formatVideoDurationSummary(frames, fps = 16, engine = "wan21") {
   return `~${secText}s (${safeFrames} frames @ ${safeFps} fps · ${rule.label})`;
 }
 
+const TERMINAL_PHASES = new Set(["interrupted", "error", "completed"]);
+
 export function canResumeVideoJob(lastJob, activeProgress) {
   if (!lastJob || !lastJob.model) return false;
   if (!activeProgress) return true;
-  return ["interrupted", "error", "completed"].includes(activeProgress.phase);
+  return TERMINAL_PHASES.has(activeProgress.phase);
+}
+
+export function canStopGeneration(activeProgress) {
+  if (!activeProgress || !activeProgress.phase) return false;
+  return !TERMINAL_PHASES.has(activeProgress.phase);
 }

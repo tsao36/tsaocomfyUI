@@ -199,6 +199,9 @@
                   <span>Source Image</span>
                   <input id="img-upload" type="file" accept="image/*" />
                 </label>
+                <p id="img-resize-note" class="muted" style="font-size: 12px; margin: 6px 0 0;">
+                  Note: Source images are automatically resized (center-cropped) to the selected Resolution Preset before encoding.
+                </p>
                 <label class="field mt-8">
                   <span>Denoise Strength (<span id="img-denoise-val">0.72</span>)</span>
                   <input id="img-denoise" type="range" min="0.1" max="1.0" step="0.02" value="0.72" />
@@ -275,7 +278,7 @@
 
               <div class="row gap-8 mt-8">
                 <button id="btn-gen-image" class="btn btn-primary flex-1">🎨 Generate Image</button>
-                <button id="btn-interrupt-img" class="btn btn-danger">Stop</button>
+                <button id="btn-interrupt-img" class="btn btn-danger" type="button" disabled title="No active generation to stop">Stop</button>
               </div>
             </div>
           </div>
@@ -431,7 +434,7 @@
               <div class="row gap-8 mt-8">
                 <button id="btn-gen-video" class="btn btn-primary flex-1">🎬 Generate Video</button>
                 <button id="btn-resume-vid" class="btn btn-accent" type="button" disabled title="Re-run the last stopped or previous video job with the same settings and seed">▶ Resume</button>
-                <button id="btn-interrupt-vid" class="btn btn-danger">Stop</button>
+                <button id="btn-interrupt-vid" class="btn btn-danger" type="button" disabled title="No active generation to stop">Stop</button>
               </div>
             </div>
           </div>
@@ -547,7 +550,7 @@
 
               <div class="row gap-8 mt-8">
                 <button id="btn-gen-lipsync" class="btn btn-primary flex-1">🎤 Generate Lip Sync Video</button>
-                <button id="btn-interrupt-ls" class="btn btn-danger">Stop</button>
+                <button id="btn-interrupt-ls" class="btn btn-danger" type="button" disabled title="No active generation to stop">Stop</button>
               </div>
             </div>
           </div>

@@ -54,10 +54,14 @@ export function buildImageWorkflow(params) {
       }
     },
     "6": {
-      class_type: "VAEDecode",
+      class_type: "VAEDecodeTiled",
       inputs: {
         samples: ["5", 0],
-        vae: ["1", 2]
+        vae: ["1", 2],
+        tile_size: 512,
+        overlap: 64,
+        temporal_size: 64,
+        temporal_overlap: 8
       }
     },
     "7": {
@@ -98,11 +102,25 @@ export function buildImageWorkflow(params) {
       class_type: "LoadImage",
       inputs: { image: inputImage }
     };
-    workflow["4"] = {
-      class_type: "VAEEncode",
+    workflow["11"] = {
+      class_type: "ImageScale",
       inputs: {
-        pixels: ["10", 0],
-        vae: vae ? ["8", 0] : ["1", 2]
+        image: ["10", 0],
+        upscale_method: "lanczos",
+        width: Number(width),
+        height: Number(height),
+        crop: "center"
+      }
+    };
+    workflow["4"] = {
+      class_type: "VAEEncodeTiled",
+      inputs: {
+        pixels: ["11", 0],
+        vae: vae ? ["8", 0] : ["1", 2],
+        tile_size: 512,
+        overlap: 64,
+        temporal_size: 64,
+        temporal_overlap: 8
       }
     };
   } else {
