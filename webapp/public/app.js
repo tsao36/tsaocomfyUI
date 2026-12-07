@@ -14,7 +14,9 @@ import {
   framesToDuration,
   formatVideoDurationSummary,
   canResumeVideoJob,
-  canStopGeneration
+  canStopGeneration,
+  planSceneClips,
+  formatScenePlanSummary
 } from "./videoControls.js";
 
 const LAST_VIDEO_JOB_KEY = "studio_last_video_job";
@@ -47,6 +49,9 @@ const state = {
   gallery: [],
   galleryFilter: "all",
   imgMode: "txt2img",
+  vidMode: "single",
+  sceneScript: [],
+  activeSceneJob: null,
   uploadedImgFile: "",
   uploadedImgMeta: null,
   uploadedVidFile: "",
@@ -139,6 +144,10 @@ function connectSSE() {
   es.addEventListener("generation_progress", (e) => {
     const progress = JSON.parse(e.data);
     handleGenerationProgress(progress);
+  });
+  es.addEventListener("scene_progress", (e) => {
+    const sceneJob = JSON.parse(e.data);
+    handleSceneProgress(sceneJob);
   });
 }
 
@@ -420,12 +429,24 @@ function updateVideoModelSelects(
   const engine = $("#vid-engine").value;
   const isWan = engine === "wan21";
   const isSvd = engine === "svd";
+  const isScene = state.vidMode === "scene";
 
   $("#vid-wan-extras").classList.toggle("hidden", isSvd);
   $("#vid-vae").closest("label")?.classList.toggle("hidden", !isWan);
   $("#vid-lora-extras").classList.toggle("hidden", !isWan);
-  $("#vid-svd-extras").classList.toggle("hidden", !isSvd);
-  $("#vid-prompt-wrap").classList.toggle("hidden", isSvd);
+  $("#vid-svd-extras").classList.remove("hidden");
+  $("#vid-motion-wrap")?.classList.toggle("hidden", !isSvd);
+  const uploadLbl = $("#vid-upload-label");
+  if (uploadLbl) {
+    uploadLbl.textContent = isSvd
+      ? isScene
+        ? "Start Image (Required — SVD Clip 1 Starting Frame)"
+        : "Start Image (Required — SVD Starting Frame)"
+      : isScene
+      ? "Start Image (Optional — Anchors Clip 1 Starting Frame)"
+      : "Start Image (Optional — Image → Video Starting Frame)";
+  }
+  $("#vid-prompt-wrap").classList.toggle("hidden", isSvd || isScene);
   $("#vid-neg-wrap").classList.toggle("hidden", isSvd);
 
   const modelEl = $("#vid-model");
@@ -465,13 +486,18 @@ function updateVideoModelSelects(
   }
 
   syncVideoModelPair(changedField, ckpts, diffs, clips, vaes, loras);
+  updateSceneModelTip();
 }
 
 $("#vid-engine").addEventListener("change", () => {
   updateVideoModelSelects(undefined, undefined, undefined, undefined, "engine");
   syncVideoDurationUI("engine");
+  syncScenePlanUI();
 });
-$("#vid-model").addEventListener("change", () => syncVideoModelPair("model"));
+$("#vid-model").addEventListener("change", () => {
+  syncVideoModelPair("model");
+  updateSceneModelTip();
+});
 $("#vid-vae").addEventListener("change", () => syncVideoModelPair("vae"));
 $("#vid-clip").addEventListener("change", () => syncVideoModelPair("textEncoder"));
 $("#vid-lora").addEventListener("change", () => syncVideoModelPair("lora"));
@@ -523,7 +549,10 @@ $("#vid-frames")?.addEventListener("change", () => {
   $("#vid-frames").value = String(snapped);
   syncVideoDurationUI("frames");
 });
-$("#vid-fps")?.addEventListener("input", () => syncVideoDurationUI("fps"));
+$("#vid-fps")?.addEventListener("input", () => {
+  syncVideoDurationUI("fps");
+  syncScenePlanUI();
+});
 $$("[data-vid-sec]").forEach((btn) =>
   btn.addEventListener("click", () => {
     const sec = Number(btn.dataset.vidSec);
@@ -682,7 +711,7 @@ async function uploadImageFile(fileInput) {
       body: { dataUrl, filename: file.name }
     })
   ]);
-  return { filename: res.filename, meta };
+  return { filename: res.filename, meta, dataUrl };
 }
 
 $("#img-upload").addEventListener("change", async (e) => {
@@ -702,14 +731,49 @@ $("#img-upload").addEventListener("change", async (e) => {
   }
 });
 
+function renderVideoStartImagePreview(dataUrl = "", filename = "", meta = null) {
+  const wrap = $("#vid-upload-preview");
+  const thumb = $("#vid-upload-thumb");
+  const nameEl = $("#vid-upload-name");
+  const dimsEl = $("#vid-upload-dims");
+  const clearBtn = $("#btn-vid-clear-upload");
+  const hasImg = Boolean(filename);
+  if (wrap) wrap.classList.toggle("hidden", !hasImg);
+  if (clearBtn) clearBtn.classList.toggle("hidden", !hasImg);
+  if (thumb) thumb.src = hasImg ? dataUrl : "";
+  if (nameEl) nameEl.textContent = filename || "";
+  if (dimsEl) {
+    dimsEl.textContent =
+      meta && meta.width && meta.height
+        ? `${meta.width} × ${meta.height} · Starting frame ready`
+        : hasImg
+        ? "Starting frame ready"
+        : "";
+  }
+  if (state.sceneScript.length) {
+    renderSceneScriptList(state.sceneScript);
+  }
+}
+
 $("#vid-upload").addEventListener("change", async (e) => {
   try {
-    const { filename } = await uploadImageFile(e.target);
+    const { filename, meta, dataUrl } = await uploadImageFile(e.target);
     state.uploadedVidFile = filename;
-    toast(`Uploaded ${state.uploadedVidFile}`, "success");
+    renderVideoStartImagePreview(dataUrl, filename, meta);
+    if (filename) {
+      toast(`Starting frame uploaded: ${filename}`, "success");
+    }
   } catch (err) {
     toast(err.message, "error");
   }
+});
+
+$("#btn-vid-clear-upload")?.addEventListener("click", () => {
+  state.uploadedVidFile = "";
+  const input = $("#vid-upload");
+  if (input) input.value = "";
+  renderVideoStartImagePreview("", "", null);
+  toast("Cleared starting frame (using Text-to-Video)", "info");
 });
 
 function getStudioElements(kind) {
@@ -918,6 +982,12 @@ function handleGenerationProgress(progress) {
     else if (state.activePrompts.video === progress.promptId) kind = "video";
   }
   if (!kind) return;
+
+  // When a continuous scene pipeline is actively orchestrating video clips,
+  // scene_progress owns the Video Studio progress bar and preview.
+  if (kind === "video" && state.activeSceneJob && state.activeSceneJob.status === "running") {
+    return;
+  }
 
   if (
     state.activePrompts[kind] &&
@@ -1204,6 +1274,358 @@ const interruptComfy = (kind) => {
 $("#btn-interrupt-img").addEventListener("click", () => interruptComfy("image"));
 $("#btn-interrupt-vid").addEventListener("click", () => interruptComfy("video"));
 $("#btn-interrupt-ls").addEventListener("click", () => interruptComfy("lipsync"));
+
+// Continuous Scene Video Mode
+function escapeHtmlScene(str = "") {
+  return String(str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function updateSceneModelTip() {
+  const tipEl = $("#scene-model-tip");
+  if (!tipEl) return;
+  const engine = $("#vid-engine")?.value || "wan21";
+  const model = $("#vid-model")?.value || "";
+  const isT2VOnlyWan =
+    engine === "wan21" &&
+    /t2v/i.test(model) &&
+    !/i2v|ti2v|5b/i.test(model);
+  if (isT2VOnlyWan) {
+    tipEl.innerHTML =
+      "<strong>Continuity Tip:</strong> Selected model looks like a T2V-only Wan model. For the strongest last-frame → next-frame visual lock, select an I2V/TI2V model (e.g. <code>wan22RemixT2VI2V</code>, Wan I2V, Wan 2.2 5B, LTX-Video, or SVD).";
+    tipEl.classList.remove("hidden");
+  } else {
+    tipEl.classList.add("hidden");
+  }
+}
+
+function syncScenePlanUI() {
+  const summaryEl = $("#scene-plan-summary");
+  if (!summaryEl) return;
+  const engine = $("#vid-engine")?.value || "wan21";
+  const fps = Math.max(1, Number($("#vid-fps")?.value) || 16);
+  const totalDuration = Number($("#scene-total-duration")?.value) || 10;
+  const clipDuration = Number($("#scene-clip-duration")?.value) || 3;
+  const plan = planSceneClips({ totalDuration, clipDuration, fps, engine });
+  summaryEl.textContent = formatScenePlanSummary(plan, engine);
+  return plan;
+}
+
+function setVideoMode(mode) {
+  state.vidMode = mode === "scene" ? "scene" : "single";
+  const isScene = state.vidMode === "scene";
+  $$("[data-vid-mode]").forEach((b) => b.classList.toggle("active", b.dataset.vidMode === state.vidMode));
+  $("#vid-scene-controls")?.classList.toggle("hidden", !isScene);
+  $("#vid-scene-actions")?.classList.toggle("hidden", !isScene);
+  $("#vid-single-actions")?.classList.toggle("hidden", isScene);
+  $("#vid-single-duration-field")?.classList.toggle("hidden", isScene);
+  $("#vid-single-duration-bar")?.classList.toggle("hidden", isScene);
+  $("#vid-single-frames-field")?.classList.toggle("hidden", isScene);
+  updateVideoModelSelects(undefined, undefined, undefined, undefined, "init");
+  if (isScene) {
+    syncScenePlanUI();
+    updateSceneModelTip();
+  }
+}
+
+$$("[data-vid-mode]").forEach((btn) =>
+  btn.addEventListener("click", () => setVideoMode(btn.dataset.vidMode))
+);
+
+$("#scene-total-duration")?.addEventListener("input", syncScenePlanUI);
+$("#scene-clip-duration")?.addEventListener("input", syncScenePlanUI);
+$$("[data-scene-sec]").forEach((btn) =>
+  btn.addEventListener("click", () => {
+    const sec = Number(btn.dataset.sceneSec);
+    if (!Number.isFinite(sec)) return;
+    $("#scene-total-duration").value = String(sec);
+    syncScenePlanUI();
+  })
+);
+
+function renderSceneScriptList(clips = state.sceneScript) {
+  const listEl = $("#scene-script-list");
+  const clearBtn = $("#btn-scene-clear-script");
+  const headingEl = $("#scene-script-heading");
+  if (!listEl) return;
+  if (!Array.isArray(clips) || clips.length === 0) {
+    clearBtn?.classList.add("hidden");
+    if (headingEl) headingEl.textContent = "Scene Script (Last Frame → Next Start Frame)";
+    listEl.innerHTML = `<div class="muted scene-script-empty">Click <strong>✨ Generate Script</strong> to preview &amp; edit each clip, or click <strong>🎬 Generate Continuous Scene</strong> below to auto-script, render continuous clips, and stitch them automatically.</div>`;
+    return;
+  }
+  clearBtn?.classList.remove("hidden");
+  if (headingEl) headingEl.textContent = `Scene Script · ${clips.length} clips (Last Frame → Next Start Frame)`;
+  const isRunning = Boolean(state.activeSceneJob && state.activeSceneJob.status === "running");
+
+  listEl.innerHTML = clips
+    .map((clip, idx) => {
+      const st = clip.status || "pending";
+      const badgeClass =
+        st === "completed" ? "badge-on" : st === "running" ? "badge-warn" : st === "error" ? "badge-off" : "";
+      const statusLabel =
+        st === "completed" ? "Done" : st === "running" ? "Generating..." : st === "error" ? "Failed" : "Ready";
+      const bridgeText =
+        idx === 0
+          ? state.uploadedVidFile
+            ? `Anchored to uploaded start image`
+            : `Opening shot`
+          : `↳ Starts from Clip ${idx} last frame`;
+
+      return `
+        <div class="scene-clip-card ${st}" data-clip-idx="${idx}">
+          <div class="scene-clip-header">
+            <span class="scene-clip-title">Clip ${idx + 1}: ${escapeHtmlScene(clip.title || `Beat ${idx + 1}`)}</span>
+            <span class="badge ${badgeClass}">${statusLabel}</span>
+          </div>
+          <div class="scene-clip-bridge">${escapeHtmlScene(bridgeText)}</div>
+          <textarea data-scene-clip-prompt="${idx}" ${isRunning ? "disabled" : ""} rows="2">${escapeHtmlScene(clip.prompt || "")}</textarea>
+        </div>
+      `;
+    })
+    .join("");
+
+  listEl.querySelectorAll("[data-scene-clip-prompt]").forEach((ta) => {
+    ta.addEventListener("input", (e) => {
+      const i = Number(e.target.dataset.sceneClipPrompt);
+      if (state.sceneScript[i]) {
+        state.sceneScript[i].prompt = e.target.value;
+      }
+    });
+  });
+}
+
+$("#btn-scene-clear-script")?.addEventListener("click", () => {
+  if (state.activeSceneJob?.status === "running") return;
+  state.sceneScript = [];
+  renderSceneScriptList();
+});
+
+$("#btn-scene-script")?.addEventListener("click", async () => {
+  const scene = $("#scene-idea")?.value.trim() || "";
+  if (!scene) {
+    return toast("Enter an intended scene description first.", "error");
+  }
+  const btn = $("#btn-scene-script");
+  const orig = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "Scripting...";
+  try {
+    const engine = $("#vid-engine").value;
+    const fps = Number($("#vid-fps").value) || 16;
+    const totalDuration = Number($("#scene-total-duration").value) || 10;
+    const clipDuration = Number($("#scene-clip-duration").value) || 3;
+    const res = await api("/api/ollama/scene-script", {
+      method: "POST",
+      body: {
+        model: $("#chat-model")?.value || "",
+        scene,
+        totalDuration,
+        clipDuration,
+        fps,
+        engine,
+        negativePrompt: $("#vid-neg").value.trim()
+      }
+    });
+    state.sceneScript = (res.clips || []).map((c) => ({ ...c, status: "pending" }));
+    renderSceneScriptList(state.sceneScript);
+    if (res.negative_prompt && !$("#vid-neg").value.trim()) {
+      $("#vid-neg").value = res.negative_prompt;
+    }
+    toast(
+      res.source === "ollama"
+        ? `Generated ${state.sceneScript.length}-clip continuous script via ${res.model}`
+        : `Generated ${state.sceneScript.length}-clip continuous script (built-in planner — start Ollama for richer LLM scripts)`,
+      "success"
+    );
+  } catch (err) {
+    toast(err.message, "error");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = orig;
+  }
+});
+
+function renderSceneClipsStrip(job) {
+  const stripEl = $("#scene-clips-strip");
+  if (!stripEl) return;
+  const completed = (job?.clips || []).filter((c) => c.outputUrl);
+  if (!completed.length) {
+    stripEl.classList.add("hidden");
+    stripEl.innerHTML = "";
+    return;
+  }
+  stripEl.classList.remove("hidden");
+  stripEl.innerHTML = `
+    <div class="scene-clips-strip-title">Continuous Clips (${completed.length}/${job.totalClips}) · Last Frame → Next Start Frame</div>
+    <div class="scene-clips-grid">
+      ${completed
+        .map((c) => {
+          const isVideoTag = /\.(mp4|webm)(\?|$)/i.test(c.outputUrl);
+          const mediaHtml = isVideoTag
+            ? `<video src="${c.outputUrl}" muted loop autoplay playsinline></video>`
+            : `<img src="${c.outputUrl}" alt="Clip ${c.index}" />`;
+          return `
+            <div class="scene-thumb-card">
+              ${mediaHtml}
+              <div class="scene-thumb-meta">
+                <span>Clip ${c.index}</span>
+                <span>${c.lastFrameFile ? "→ Bridged" : "Final"}</span>
+              </div>
+            </div>
+          `;
+        })
+        .join("")}
+    </div>
+  `;
+}
+
+function handleSceneProgress(job) {
+  if (!job) return;
+  const prevStatus = state.activeSceneJob?.status;
+  state.activeSceneJob = job;
+
+  const isRunning = job.status === "running";
+  const genBtn = $("#btn-gen-scene");
+  const stopBtn = $("#btn-stop-scene");
+  if (genBtn) genBtn.disabled = isRunning;
+  if (stopBtn) {
+    stopBtn.disabled = !isRunning;
+    stopBtn.title = isRunning ? "Stop continuous scene generation" : "No active scene generation to stop";
+  }
+
+  if (Array.isArray(job.clips) && job.clips.length) {
+    state.sceneScript = job.clips.map((c) => ({ ...c }));
+    renderSceneScriptList(state.sceneScript);
+  }
+
+  // Map scene job state into the Video Output progress bar
+  const mappedPhase =
+    job.status === "completed"
+      ? "completed"
+      : job.status === "error"
+      ? "error"
+      : job.status === "interrupted"
+      ? "interrupted"
+      : job.phase === "stitching"
+      ? "saving"
+      : "running";
+
+  renderGenerationProgress("video", {
+    promptId: `scene_${job.id}`,
+    kind: "video",
+    phase: mappedPhase,
+    percent: Number(job.percent || 0),
+    stageLabel: job.stageLabel || "Generating continuous scene...",
+    indeterminate: mappedPhase === "running" && Number(job.percent || 0) <= 5,
+    startedAt: job.startedAt,
+    error: job.error || ""
+  });
+
+  renderSceneClipsStrip(job);
+
+  const previewBox = $("#vid-preview-box");
+  const statusEl = $("#vid-status");
+
+  if (job.status === "completed" && job.finalVideo?.url) {
+    if (statusEl) statusEl.textContent = `Done (${job.totalClips} clips stitched)`;
+    if (previewBox) {
+      previewBox.innerHTML = `
+        <div style="width:100%;display:flex;flex-direction:column;align-items:center;">
+          <video src="${job.finalVideo.url}" controls autoplay loop style="max-width:100%;max-height:460px;border-radius:8px;"></video>
+          <div class="scene-final-bar">
+            <span class="muted">${escapeHtmlScene(job.finalVideo.filename)} · ${job.totalClips} continuous clips stitched</span>
+            <a href="${job.finalVideo.url}" download="${escapeHtmlScene(job.finalVideo.filename)}" class="btn btn-secondary btn-sm">⬇ Download Stitched MP4</a>
+          </div>
+        </div>
+      `;
+    }
+    if (prevStatus === "running") {
+      toast(`Continuous scene complete! ${job.totalClips} clips stitched into ${job.finalVideo.filename}`, "success");
+    }
+  } else if (job.status === "error" && prevStatus === "running") {
+    toast(`Scene generation failed: ${job.error || "Unknown error"}`, "error");
+  } else if (job.status === "running") {
+    // Show latest completed clip in preview while waiting for final stitch
+    const latestDone = [...(job.clips || [])].reverse().find((c) => c.outputUrl);
+    if (latestDone && previewBox && !previewBox.dataset.shownClip?.includes(latestDone.outputUrl)) {
+      previewBox.dataset.shownClip = latestDone.outputUrl;
+      const isVid = /\.(mp4|webm)(\?|$)/i.test(latestDone.outputUrl);
+      previewBox.innerHTML = isVid
+        ? `<video src="${latestDone.outputUrl}" controls autoplay loop muted></video>`
+        : `<img src="${latestDone.outputUrl}" alt="Clip ${latestDone.index}" />`;
+    }
+  }
+}
+
+$("#btn-gen-scene")?.addEventListener("click", async () => {
+  try {
+    const engine = $("#vid-engine").value;
+    const scene = $("#scene-idea").value.trim();
+    const hasScript = state.sceneScript.length > 0 && state.sceneScript.some((c) => c.prompt?.trim());
+    if (!scene && !hasScript && engine !== "svd") {
+      return toast("Please describe your intended scene first.", "error");
+    }
+    const seedInput = Number($("#vid-seed")?.value ?? -1);
+    const resolvedSeed =
+      Number.isFinite(seedInput) && seedInput >= 0
+        ? Math.floor(seedInput)
+        : Math.floor(Math.random() * 2147483647);
+
+    const previewBox = $("#vid-preview-box");
+    if (previewBox) delete previewBox.dataset.shownClip;
+
+    const body = {
+      scene,
+      totalDuration: Number($("#scene-total-duration").value) || 10,
+      clipDuration: Number($("#scene-clip-duration").value) || 3,
+      engine,
+      model: $("#vid-model").value,
+      textEncoder: $("#vid-clip").value,
+      vae: $("#vid-vae").value,
+      lora: $("#vid-lora").value,
+      loraStrength: Number($("#vid-lora-strength").value || 0.8),
+      negativePrompt: $("#vid-neg").value.trim(),
+      width: Number($("#vid-width").value),
+      height: Number($("#vid-height").value),
+      fps: Number($("#vid-fps").value),
+      steps: Number($("#vid-steps").value),
+      cfg: Number($("#vid-cfg").value),
+      seed: resolvedSeed,
+      inputImage: state.uploadedVidFile,
+      motionBucketId: Number($("#vid-motion").value),
+      ollamaModel: $("#chat-model")?.value || "",
+      clips: hasScript
+        ? state.sceneScript.map((c, idx) => ({
+            index: idx + 1,
+            title: c.title || `Clip ${idx + 1}`,
+            prompt: c.prompt || scene,
+            transition_note: c.transition_note || ""
+          }))
+        : null
+    };
+
+    const res = await api("/api/generate/video-scene", { method: "POST", body });
+    if (res.job) {
+      handleSceneProgress(res.job);
+    }
+    toast("Started continuous scene generation!", "info");
+  } catch (err) {
+    toast(err.message, "error");
+  }
+});
+
+$("#btn-stop-scene")?.addEventListener("click", async () => {
+  try {
+    await api("/api/generate/video-scene/cancel", { method: "POST" });
+    toast("Stopping continuous scene generation...", "info");
+  } catch (err) {
+    toast(err.message, "error");
+  }
+});
 
 // Lip Sync Studio helpers
 async function uploadMediaFile(fileInput) {
@@ -1788,6 +2210,7 @@ $("#lightbox-del").addEventListener("click", async () => {
 // Boot
 async function init() {
   syncVideoDurationUI("init");
+  syncScenePlanUI();
   updateVideoResumeButtons();
   updateStopButton("image");
   updateStopButton("video");

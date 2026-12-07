@@ -52,3 +52,46 @@ export function canStopGeneration(activeProgress) {
   if (!activeProgress || !activeProgress.phase) return false;
   return !TERMINAL_PHASES.has(activeProgress.phase);
 }
+
+/**
+ * Plans how a target total scene duration should be split into continuous clips
+ * respecting the selected video engine's frame-count rule.
+ */
+export function planSceneClips({
+  totalDuration = 10,
+  clipDuration = 3,
+  fps = 16,
+  engine = "wan21",
+  minClips = 2,
+  maxClips = 200
+} = {}) {
+  const safeFps = Math.max(1, Number(fps) || 16);
+  const safeTotal = Math.max(1, Number(totalDuration) || 10);
+  const rawClipSec = Math.max(0.5, Number(clipDuration) || 3);
+  const framesPerClip = durationToFrames(rawClipSec, safeFps, engine);
+  const actualClipDuration = framesToDuration(framesPerClip, safeFps);
+  const rawCount = Math.round(safeTotal / Math.max(0.5, actualClipDuration));
+  const clipCount = Math.min(maxClips, Math.max(minClips, rawCount));
+  // Because each subsequent clip drops its duplicate bridge frame (1 frame) during stitching:
+  const totalStitchedFrames = framesPerClip + (clipCount - 1) * Math.max(1, framesPerClip - 1);
+  const actualTotalDuration = framesToDuration(totalStitchedFrames, safeFps);
+  return {
+    clipCount,
+    framesPerClip,
+    fps: safeFps,
+    actualClipDuration,
+    actualTotalDuration,
+    totalStitchedFrames
+  };
+}
+
+export function formatScenePlanSummary(plan, engine = "wan21") {
+  const rule = getVideoFrameRule(engine);
+  const clipSec = plan.actualClipDuration >= 10
+    ? plan.actualClipDuration.toFixed(1)
+    : plan.actualClipDuration.toFixed(2).replace(/\.?0+$/, "");
+  const totalSec = plan.actualTotalDuration >= 10
+    ? plan.actualTotalDuration.toFixed(1)
+    : plan.actualTotalDuration.toFixed(2).replace(/\.?0+$/, "");
+  return `${plan.clipCount} continuous clips × ~${clipSec}s (${plan.framesPerClip} frames) ≈ ~${totalSec}s total @ ${plan.fps} fps · ${rule.label}`;
+}

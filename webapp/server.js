@@ -11,7 +11,9 @@ import { MODEL_CATALOG } from "./lib/modelCatalog.js";
 import { getDiskUsage, getGpuInfo, scanLocalModels, classifyCheckpoint, MODEL_FOLDERS } from "./lib/systemInfo.js";
 import { buildImageWorkflow, buildVideoWorkflow, buildLipSyncWorkflow } from "./lib/workflowBuilder.js";
 import { ComfyProgressTracker } from "./lib/comfyProgress.js";
+import { ScenePipelineManager } from "./lib/scenePipeline.js";
 import { validateImagePairing, validateVideoPairing } from "./public/modelPairing.js";
+import { planSceneClips } from "./public/videoControls.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -35,6 +37,92 @@ const comfyProgress = new ComfyProgressTracker({
 });
 const downloader = new ModelDownloader({ stateFile: DOWNLOADS_STATE_PATH });
 const ollama = new OllamaClient();
+
+async function waitForComfyPrompt(promptId, onProgress = () => {}) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let pollTimer = null;
+
+    const cleanup = () => {
+      comfyProgress.off("progress", onWsProgress);
+      if (pollTimer) clearInterval(pollTimer);
+    };
+
+    const finish = (err, value) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (err) reject(err);
+      else resolve(value);
+    };
+
+    const onWsProgress = (p) => {
+      if (!p || p.promptId !== promptId) return;
+      try {
+        onProgress(p);
+      } catch {
+        // ignore callback errors
+      }
+      if (p.phase === "error") {
+        finish(new Error(p.error || "ComfyUI reported a workflow error"));
+      } else if (p.phase === "interrupted") {
+        finish(new Error("Interrupted by user"));
+      }
+    };
+
+    comfyProgress.on("progress", onWsProgress);
+
+    let polls = 0;
+    const maxPolls = 4800; // up to 2 hours per clip
+    const pollOnce = async () => {
+      if (settled) return;
+      polls += 1;
+      if (polls > maxPolls) {
+        return finish(new Error("Timed out waiting for ComfyUI clip output"));
+      }
+      try {
+        const histRes = await fetch(`${comfy.baseUrl}/history/${encodeURIComponent(promptId)}`, {
+          signal: AbortSignal.timeout(4000)
+        });
+        if (!histRes.ok) return;
+        const hist = await histRes.json();
+        const entry = hist && hist[promptId];
+        if (!entry) return;
+        if (entry.status?.status_str === "error") {
+          return finish(new Error("ComfyUI reported a workflow error (check Dashboard Console)"));
+        }
+        const outputs = entry.outputs || {};
+        for (const nodeOut of Object.values(outputs)) {
+          for (const key of ["videos", "gifs", "images"]) {
+            if (Array.isArray(nodeOut[key]) && nodeOut[key].length > 0) {
+              const f = nodeOut[key][0];
+              const relPath = f.subfolder ? `${f.subfolder}/${f.filename}` : f.filename;
+              return finish(null, { filename: f.filename, relPath });
+            }
+          }
+        }
+      } catch {
+        // retry on transient errors
+      }
+    };
+
+    pollTimer = setInterval(pollOnce, 1500);
+  });
+}
+
+const scenePipeline = new ScenePipelineManager({
+  comfyDir: COMFY_DIR,
+  getPythonPath: () => comfy.pythonExe,
+  submitWorkflow: (workflow, kind) => submitToComfy(workflow, kind),
+  waitForPrompt: (promptId, onProgress) => waitForComfyPrompt(promptId, onProgress),
+  interruptComfy: async () => {
+    const health = await comfy.checkHealth();
+    if (health.alive) {
+      await fetch(`${comfy.baseUrl}/interrupt`, { method: "POST" });
+    }
+  },
+  generateScript: (opts) => ollama.generateSceneScript(opts)
+});
 
 const sseClients = new Set();
 
@@ -113,6 +201,7 @@ comfyProgress.on("reconnected", () => {
   syncComfyQueue();
 });
 comfyProgress.on("progress", (progress) => broadcastSSE("generation_progress", progress));
+scenePipeline.on("progress", (sceneState) => broadcastSSE("scene_progress", sceneState));
 downloader.on("progress", (job) => broadcastSSE("download_progress", job));
 
 const MIME = {
@@ -298,6 +387,10 @@ const server = http.createServer(async (req, res) => {
       for (const active of comfyProgress.getActiveStates()) {
         res.write(`event: generation_progress\ndata: ${JSON.stringify(active)}\n\n`);
       }
+      const activeScene = scenePipeline.getState();
+      if (activeScene) {
+        res.write(`event: scene_progress\ndata: ${JSON.stringify(activeScene)}\n\n`);
+      }
       sseClients.add(res);
       req.on("close", () => sseClients.delete(res));
       return;
@@ -473,6 +566,9 @@ const server = http.createServer(async (req, res) => {
       if (!body.model) {
         return sendJson(res, 400, { error: "Please select a video model first (download Wan 2.1, LTX-Video, or SVD in Model Hub)." });
       }
+      if (body.engine === "svd" && !body.inputImage) {
+        return sendJson(res, 400, { error: "Stable Video Diffusion requires a Start Image. Upload a starting frame first." });
+      }
       const pairingError = validateVideoPairing(body);
       if (pairingError) {
         return sendJson(res, 400, { error: pairingError });
@@ -480,6 +576,32 @@ const server = http.createServer(async (req, res) => {
       const workflow = buildVideoWorkflow(body);
       const submitted = await submitToComfy(workflow, "video");
       return sendJson(res, 200, { ...submitted, workflow });
+    }
+
+    if (req.method === "POST" && pathname === "/api/generate/video-scene") {
+      const body = await readJsonBody(req);
+      if (!body.model) {
+        return sendJson(res, 400, { error: "Please select a video model first (download Wan 2.1, LTX-Video, or SVD in Model Hub)." });
+      }
+      const pairingError = validateVideoPairing(body);
+      if (pairingError) {
+        return sendJson(res, 400, { error: pairingError });
+      }
+      const health = await comfy.checkHealth();
+      if (!health.alive) {
+        return sendJson(res, 503, { error: "ComfyUI is not running. Start ComfyUI from the Dashboard first." });
+      }
+      const job = await scenePipeline.startScene(body);
+      return sendJson(res, 200, { job });
+    }
+
+    if (req.method === "GET" && pathname === "/api/generate/video-scene/status") {
+      return sendJson(res, 200, { job: scenePipeline.getState() });
+    }
+
+    if (req.method === "POST" && pathname === "/api/generate/video-scene/cancel") {
+      const cancelled = await scenePipeline.cancel();
+      return sendJson(res, 200, { cancelled });
     }
 
     if (req.method === "POST" && pathname === "/api/generate/lipsync") {
@@ -575,6 +697,24 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       const result = await ollama.enhancePrompt(body);
       return sendJson(res, 200, result);
+    }
+    if (req.method === "POST" && pathname === "/api/ollama/scene-script") {
+      const body = await readJsonBody(req);
+      const plan = planSceneClips({
+        totalDuration: body.totalDuration,
+        clipDuration: body.clipDuration,
+        fps: body.fps,
+        engine: body.engine
+      });
+      const result = await ollama.generateSceneScript({
+        model: body.model || "",
+        scene: body.scene || "",
+        clipCount: body.clipCount || plan.clipCount,
+        clipDurationSec: plan.actualClipDuration,
+        totalDurationSec: plan.actualTotalDuration,
+        negativePrompt: body.negativePrompt
+      });
+      return sendJson(res, 200, { ...result, plan });
     }
 
     // Gallery endpoints

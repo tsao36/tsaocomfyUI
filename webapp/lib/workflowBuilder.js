@@ -1,3 +1,5 @@
+import { describeVideoModel } from "../public/modelPairing.js";
+
 export function buildImageWorkflow(params) {
   const {
     checkpoint,
@@ -157,7 +159,9 @@ export function buildVideoWorkflow(params) {
     scheduler = "simple",
     seed = Math.floor(Math.random() * 2147483647),
     inputImage = "",
-    motionBucketId = 127
+    motionBucketId = 127,
+    filenamePrefix = "",
+    imageStrength = 1.0
   } = params;
 
   if (engine === "svd") {
@@ -216,7 +220,7 @@ export function buildVideoWorkflow(params) {
       "7": {
         class_type: "SaveAnimatedWEBP",
         inputs: {
-          filename_prefix: "studio_vid_svd",
+          filename_prefix: filenamePrefix || "studio_vid_svd",
           fps: Number(fps),
           lossless: false,
           quality: 85,
@@ -228,7 +232,7 @@ export function buildVideoWorkflow(params) {
   }
 
   if (engine === "ltxv") {
-    return {
+    const ltxWorkflow = {
       "1": {
         class_type: "CheckpointLoaderSimple",
         inputs: { ckpt_name: model }
@@ -290,7 +294,7 @@ export function buildVideoWorkflow(params) {
       "9": {
         class_type: "SaveAnimatedWEBP",
         inputs: {
-          filename_prefix: "studio_vid_ltx",
+          filename_prefix: filenamePrefix || "studio_vid_ltx",
           fps: Number(fps),
           lossless: false,
           quality: 85,
@@ -299,6 +303,32 @@ export function buildVideoWorkflow(params) {
         }
       }
     };
+
+    if (inputImage) {
+      ltxWorkflow["10"] = {
+        class_type: "LoadImage",
+        inputs: { image: inputImage }
+      };
+      ltxWorkflow["6"] = {
+        class_type: "LTXVImgToVideo",
+        inputs: {
+          positive: ["5", 0],
+          negative: ["5", 1],
+          vae: ["1", 2],
+          image: ["10", 0],
+          width: Number(width),
+          height: Number(height),
+          length: Number(frames),
+          batch_size: 1,
+          strength: Number(imageStrength ?? 1.0)
+        }
+      };
+      ltxWorkflow["7"].inputs.positive = ["6", 0];
+      ltxWorkflow["7"].inputs.negative = ["6", 1];
+      ltxWorkflow["7"].inputs.latent_image = ["6", 2];
+    }
+
+    return ltxWorkflow;
   }
 
   // Default: Wan 2.1 / Wan 2.2 Text-to-Video (1.3B / 5B / 14B)
@@ -381,7 +411,7 @@ export function buildVideoWorkflow(params) {
     "10": {
       class_type: "SaveAnimatedWEBP",
       inputs: {
-        filename_prefix: "studio_vid_wan",
+        filename_prefix: filenamePrefix || "studio_vid_wan",
         fps: Number(fps),
         lossless: false,
         quality: 85,
@@ -390,6 +420,45 @@ export function buildVideoWorkflow(params) {
       }
     }
   };
+
+  if (inputImage) {
+    const modelInfo = describeVideoModel(model, "wan21");
+    workflow["12"] = {
+      class_type: "LoadImage",
+      inputs: { image: inputImage }
+    };
+    if (modelInfo.family === "wan22_5b") {
+      workflow["6"] = {
+        class_type: "Wan22ImageToVideoLatent",
+        inputs: {
+          vae: ["3", 0],
+          width: Number(width),
+          height: Number(height),
+          length: Number(frames),
+          batch_size: 1,
+          start_image: ["12", 0]
+        }
+      };
+      workflow["8"].inputs.latent_image = ["6", 0];
+    } else {
+      workflow["6"] = {
+        class_type: "WanImageToVideo",
+        inputs: {
+          positive: ["4", 0],
+          negative: ["5", 0],
+          vae: ["3", 0],
+          width: Number(width),
+          height: Number(height),
+          length: Number(frames),
+          batch_size: 1,
+          start_image: ["12", 0]
+        }
+      };
+      workflow["8"].inputs.positive = ["6", 0];
+      workflow["8"].inputs.negative = ["6", 1];
+      workflow["8"].inputs.latent_image = ["6", 2];
+    }
+  }
 
   if (lora) {
     workflow["11"] = {

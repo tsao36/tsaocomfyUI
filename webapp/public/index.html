@@ -318,7 +318,13 @@
       <section id="tab-video" class="tab-panel">
         <div class="studio-layout">
           <div class="card studio-controls">
-            <h3>Video Generator</h3>
+            <div class="row between center">
+              <h3>Video Generator</h3>
+              <div class="seg-control">
+                <button class="seg-btn active" type="button" data-vid-mode="single">Single Clip</button>
+                <button class="seg-btn" type="button" data-vid-mode="scene">Continuous Scene</button>
+              </div>
+            </div>
             <div class="form-stack mt-12">
               <label class="field">
                 <span>Video Engine</span>
@@ -356,15 +362,71 @@
                 </label>
               </div>
 
-              <div id="vid-svd-extras" class="hidden">
+              <div id="vid-svd-extras">
                 <label class="field">
-                  <span>Start Image (for Image → Video)</span>
+                  <div class="row between center">
+                    <span id="vid-upload-label">Start Image (Optional — Starting Frame)</span>
+                    <button id="btn-vid-clear-upload" class="btn btn-ghost btn-xs hidden" type="button">✕ Clear</button>
+                  </div>
                   <input id="vid-upload" type="file" accept="image/*" />
                 </label>
-                <label class="field mt-8">
+                <div id="vid-upload-preview" class="vid-upload-preview hidden mt-8">
+                  <img id="vid-upload-thumb" src="" alt="Starting frame preview" />
+                  <div class="vid-upload-meta">
+                    <div id="vid-upload-name" class="vid-upload-name"></div>
+                    <div id="vid-upload-dims" class="muted"></div>
+                  </div>
+                </div>
+                <label class="field mt-8 hidden" id="vid-motion-wrap">
                   <span>Motion Intensity (1–255)</span>
                   <input id="vid-motion" type="number" value="127" min="1" max="255" />
                 </label>
+              </div>
+
+              <!-- CONTINUOUS SCENE CONTROLS -->
+              <div id="vid-scene-controls" class="hidden">
+                <div id="scene-model-tip" class="tip-box scene-tip hidden"></div>
+
+                <label class="field mt-8">
+                  <div class="row between center">
+                    <span>Intended Scene / Story</span>
+                    <button id="btn-scene-script" class="btn btn-accent btn-xs" type="button">✨ Generate Script</button>
+                  </div>
+                  <textarea id="scene-idea" rows="3" placeholder="Describe the full continuous scene you want to create (e.g. A lone traveler walks across a neon-lit rainy street, stops at a glowing ramen stall, and looks up as a hovercar glides overhead)..."></textarea>
+                </label>
+
+                <div class="grid-2 mt-8">
+                  <label class="field">
+                    <span>Total Duration (sec)</span>
+                    <input id="scene-total-duration" type="number" value="10" step="1" min="4" max="600" />
+                  </label>
+                  <label class="field">
+                    <span>Clip Length (sec)</span>
+                    <input id="scene-clip-duration" type="number" value="3" step="0.5" min="1.5" max="8" />
+                  </label>
+                </div>
+
+                <div class="row between center gap-8 vid-duration-bar mt-8">
+                  <span id="scene-plan-summary" class="muted">3 continuous clips × ~3.06s (49 frames) ≈ ~9.1s total</span>
+                  <div class="row gap-8">
+                    <button type="button" class="btn btn-ghost btn-xs" data-scene-sec="10">10s</button>
+                    <button type="button" class="btn btn-ghost btn-xs" data-scene-sec="30">30s</button>
+                    <button type="button" class="btn btn-ghost btn-xs" data-scene-sec="60">60s</button>
+                    <button type="button" class="btn btn-ghost btn-xs" data-scene-sec="180">180s</button>
+                  </div>
+                </div>
+
+                <div id="scene-script-wrap" class="scene-script-wrap mt-8">
+                  <div class="row between center">
+                    <span id="scene-script-heading" class="scene-script-heading">Scene Script (Last Frame → Next Start Frame)</span>
+                    <button id="btn-scene-clear-script" class="btn btn-ghost btn-xs hidden" type="button">Clear</button>
+                  </div>
+                  <div id="scene-script-list" class="scene-script-list mt-8">
+                    <div class="muted scene-script-empty">
+                      Click <strong>✨ Generate Script</strong> to preview &amp; edit each clip, or click <strong>🎬 Generate Continuous Scene</strong> below to auto-script, render continuous clips, and stitch them automatically.
+                    </div>
+                  </div>
+                </div>
               </div>
 
               <label class="field" id="vid-prompt-wrap">
@@ -389,13 +451,13 @@
                   <span>Height</span>
                   <input id="vid-height" type="number" value="384" step="16" />
                 </label>
-                <label class="field">
+                <label class="field" id="vid-single-duration-field">
                   <span>Duration (sec)</span>
                   <input id="vid-duration" type="number" value="2.06" step="0.5" min="0.5" max="15" />
                 </label>
               </div>
 
-              <div class="row between center gap-8 vid-duration-bar">
+              <div id="vid-single-duration-bar" class="row between center gap-8 vid-duration-bar">
                 <span id="vid-duration-summary" class="muted">~2.06s (33 frames @ 16 fps · Wan 4n+1)</span>
                 <div class="row gap-8">
                   <button type="button" class="btn btn-ghost btn-xs" data-vid-sec="2">2s</button>
@@ -406,7 +468,7 @@
               </div>
 
               <div class="grid-3">
-                <label class="field">
+                <label class="field" id="vid-single-frames-field">
                   <span>Frames</span>
                   <input id="vid-frames" type="number" value="33" min="9" max="241" step="4" />
                 </label>
@@ -431,10 +493,15 @@
                 </label>
               </div>
 
-              <div class="row gap-8 mt-8">
+              <div id="vid-single-actions" class="row gap-8 mt-8">
                 <button id="btn-gen-video" class="btn btn-primary flex-1">🎬 Generate Video</button>
                 <button id="btn-resume-vid" class="btn btn-accent" type="button" disabled title="Re-run the last stopped or previous video job with the same settings and seed">▶ Resume</button>
                 <button id="btn-interrupt-vid" class="btn btn-danger" type="button" disabled title="No active generation to stop">Stop</button>
+              </div>
+
+              <div id="vid-scene-actions" class="row gap-8 mt-8 hidden">
+                <button id="btn-gen-scene" class="btn btn-primary flex-1" type="button">🎬 Generate Continuous Scene</button>
+                <button id="btn-stop-scene" class="btn btn-danger" type="button" disabled title="No active scene generation to stop">Stop</button>
               </div>
             </div>
           </div>
@@ -467,6 +534,7 @@
             <div id="vid-preview-box" class="preview-canvas mt-12">
               <div class="empty-state">Generated videos (Animated WebP / MP4) will play here.<br/>Download Wan 2.1 1.3B (8GB VRAM friendly) or SVD in Model Hub to start.</div>
             </div>
+            <div id="scene-clips-strip" class="scene-clips-strip mt-12 hidden"></div>
           </div>
         </div>
       </section>
